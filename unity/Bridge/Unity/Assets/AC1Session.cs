@@ -1,0 +1,261 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Runtime.InteropServices;
+
+public sealed class AC1Session : IDisposable
+{
+    public const int Width = 960, Height = 540, Bytes = Width * Height * 4;
+    [DllImport("libc")] static extern IntPtr shmat(int id, IntPtr address, int flags);
+    [DllImport("libc")] static extern int shmdt(IntPtr address);
+    IntPtr shared;
+    int bank;
+    bool sceneReady;
+    bool active = true;
+    public volatile string Transport;
+    public volatile bool WantMesh;
+    readonly Process host;
+    int child, channel=-1;
+    [DllImport("libc")] static extern int close(int fd);
+    [DllImport("libc")] static extern int shutdown(int fd,int how);
+    [DllImport("libc")] static extern int waitpid(int pid,out int status,int flags);
+    [DllImport("libc", SetLastError=true)] static extern IntPtr recv(int fd,IntPtr data,UIntPtr size,int flags);
+    [DllImport("libc", SetLastError=true)] static extern IntPtr send(int fd,IntPtr data,UIntPtr size,int flags);
+
+    int Transfer(byte[] data,bool write)
+    {
+        var pin=GCHandle.Alloc(data,GCHandleType.Pinned);
+        int offset=0;
+        try {
+            while (offset<data.Length) {
+                var ptr=IntPtr.Add(pin.AddrOfPinnedObject(),offset);
+                var size=(UIntPtr)(data.Length-offset);
+                int n=(int)(write ? send(channel,ptr,size,0x4000) : recv(channel,ptr,size,0));
+                if (n<0 && Marshal.GetLastWin32Error()==4) continue; // EINTR
+                if (n<=0) return 0;
+                offset+=n;
+            }
+            return offset;
+        } finally { pin.Free(); }
+    }
+
+    bool Wait(int timeout)
+    {
+        if (host!=null) return host.WaitForExit(timeout) && host.ExitCode==0;
+        var timer=Stopwatch.StartNew();
+        while (child>0 && timer.ElapsedMilliseconds<timeout) {
+            int result=waitpid(child,out int status,1);
+            if (result!=0) { child=0; return result>0 && status==0; }
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+    readonly Thread worker;
+    readonly object gate = new object();
+    byte[] pending;
+    bool ready;
+    volatile bool closing;
+    public volatile bool Exited;
+    ulong held, pressed;
+    int pointerX, pointerY, clicks, heldMouse, scroll;
+
+    public void SetInput(ulong keys, int x, int y, int mouse, int wheel, bool focused = true)
+    {
+        lock (gate) {
+            active = focused;
+            if (!focused) { pressed = 0; clicks = 0; scroll = 0; }
+            pressed |= keys & ~held;
+            held = keys;
+            pointerX = x;
+            pointerY = y;
+            clicks |= mouse & ~heldMouse;
+            heldMouse = mouse;
+            scroll += wheel;
+        }
+    }
+
+    // Little-endian key bits, pointer coordinates, mouse buttons and wheel.
+    void Pack(byte[] packet)
+    {
+        lock (gate) {
+            ulong keys = held | pressed;
+            for (int i = 0; i < 8; i++) packet[i] = (byte)(keys >> (8*i));
+            packet[8] = (byte)pointerX;
+            packet[9] = (byte)(pointerX >> 8);
+            packet[10] = (byte)pointerY;
+            packet[11] = (byte)(pointerY >> 8);
+            packet[12] = (byte)(heldMouse | clicks | (active ? 0 : 64));
+            packet[13] = (byte)Math.Sign(scroll);
+            scroll -= Math.Sign(scroll);
+            clicks = 0;
+            pressed = 0;
+        }
+    }
+    public volatile string Error;
+
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+    [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
+    static extern IntPtr ac_channel();
+    [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
+    static extern int ac_exchange(byte[] input, int bank, int mesh);
+
+    void PumpWindows()
+    {
+        try {
+            shared = ac_channel();
+            if (shared == IntPtr.Zero) throw new IOException("Windows frame mapping unavailable");
+            Transport = "Windows shared memory";
+            var packet = new byte[14];
+            int next = 0;
+            while (!closing) {
+                Pack(packet);
+                int result = ac_exchange(packet, next, WantMesh ? 1 : 0);
+                if (result < 0) {
+                    if (result == -1) Exited = true;
+                    else Error = "Renderer stopped. Check logs/unity-game.log";
+                    break;
+                }
+                if (result == 0) continue;
+                lock (gate) {
+                    sceneReady = true;
+                    bank = next;
+                    next ^= 1;
+                    ready = true;
+                }
+            }
+        } catch (Exception ex) { Error = ex.Message; }
+    }
+#endif
+    public AC1Session(string root)
+    {
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        worker = new Thread(PumpWindows) { IsBackground = true };
+#else
+        var boot=Environment.GetEnvironmentVariable("AC1_BOOT_CHANNEL")?.Split(',');
+        if (boot!=null && boot.Length==2 && int.TryParse(boot[0],out child) && child>0 &&
+            int.TryParse(boot[1],out int fd) && fd>=3) {
+            channel=fd;
+            Environment.SetEnvironmentVariable("AC1_BOOT_CHANNEL",null);
+        } else host = Process.Start(new ProcessStartInfo("/bin/bash", "Bridge/run.sh") {
+            WorkingDirectory = root, UseShellExecute = false,
+            RedirectStandardInput = true, RedirectStandardOutput = true
+        });
+        worker = new Thread(Pump) { IsBackground = true };
+#endif
+        worker.Start();
+    }
+
+    void Pump()
+    {
+        try {
+            var input = host?.StandardInput.BaseStream;
+            var output = host?.StandardOutput.BaseStream;
+            bool primed=channel>=0;
+            bool requestShared = Environment.GetEnvironmentVariable("AC1_PIPE") != "1";
+            bool offscreen = requestShared && Environment.GetEnvironmentVariable("AC1_DISPLAY_CAPTURE") != "1";
+            var header = new byte[4];
+            byte[] frame = null;
+            int next = 0;
+            var request = new byte[14];
+            var clock = Stopwatch.StartNew();
+            while (!closing) {
+                clock.Restart();
+                if (!primed) {
+                    Pack(request);
+                    if (requestShared) request[12] |= (byte)(128 | next << 2 | (offscreen ? 8 : 0) | (WantMesh ? 16 : 0));
+                    if (channel>=0) {
+                        if (Transfer(request,true)==0 && !closing) throw new IOException("AC1 host disconnected. Check .local/game.log");
+                    } else {
+                        input.Write(request, 0, request.Length);
+                        input.Flush();
+                    }
+                }
+                primed=false;
+                int id = -1;
+                if (requestShared) {
+                    if (!Read(output,header)) return;
+                    id = BitConverter.ToInt32(header,0);
+                }
+                if (id == -2) continue; // No new offscreen frame yet.
+                bool direct = id == -3;
+                if (direct) {
+                    if (!Read(output,header)) return;
+                    id = BitConverter.ToInt32(header,0);
+                }
+                if (id >= 0) {
+                    if (shared == IntPtr.Zero) {
+                        var address = shmat(id,IntPtr.Zero,0x1000); // SHM_RDONLY
+                        if (address == new IntPtr(-1)) throw new IOException("Shared image attach failed.");
+                        shared = address;
+                    }
+                    Transport = direct ? "shared memory" : "MIT-SHM";
+                    // Publish only complete images. The reader holds gate until
+                    // Texture2D has copied its bank, before the host reuses it.
+                    lock (gate) { sceneReady=direct; bank = next; next ^= 1; ready = true; }
+                } else {
+                    if (frame == null) {
+                        frame = new byte[Bytes];
+                        pending = new byte[Bytes];
+                        Transport = "pipe";
+                    }
+                    if (!Read(output,frame)) return;
+                    lock (gate) {
+                        var temp = pending;
+                        pending = frame;
+                        frame = temp;
+                        ready = true;
+                    }
+                }
+                if (direct) continue;
+                int delay = 16 - (int)clock.ElapsedMilliseconds;
+                if (delay > 0) Thread.Sleep(delay);
+            }
+        } catch (Exception ex) { Error = ex.Message; }
+        finally { if (channel>=0) shutdown(channel,2); else host.StandardInput.Close(); }
+    }
+
+    bool Read(Stream output, byte[] data)
+    {
+        for (int offset=0; offset<data.Length;) {
+            int n=channel>=0 ? Transfer(data,false) : output.Read(data,offset,data.Length-offset);
+            if (n == 0 && Wait(1500)) {
+                Exited = true;
+                return false;
+            }
+            if (n == 0) throw new EndOfStreamException("AC1 stopped. Check .local/game.log");
+            offset += n;
+        }
+        return true;
+    }
+
+    public bool Take(Action<IntPtr,int> upload, Action<byte[]> fallback, Func<IntPtr,int,bool> scene = null)
+    {
+        lock (gate) {
+            if (!ready) return false;
+            if (shared == IntPtr.Zero) fallback(pending);
+            else if (!sceneReady || scene==null || !scene(shared,bank))
+                upload(IntPtr.Add(shared,bank*Bytes),Bytes);
+            ready = false;
+            return true;
+        }
+    }
+
+    public void Dispose()
+    {
+        closing = true;
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        worker.Join();
+#else
+        if (channel>=0) shutdown(channel,2);
+        if (!worker.Join(1000)) {
+            host?.StandardInput.Close();
+            if (!worker.Join(3000)) return;
+        }
+        Wait(3500);
+        if (channel>=0) close(channel);
+        host?.Dispose();
+        if (shared != IntPtr.Zero) shmdt(shared);
+#endif
+    }
+}

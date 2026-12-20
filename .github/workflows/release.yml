@@ -1,0 +1,323 @@
+# Publish only first-run setup hosts. Each player generates game code locally.
+name: Release builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Release version (e.g. 0.1.0 or v0.1.0). Leave empty to auto-bump
+          from the latest vX.Y.Z git tag (see bump).
+        required: false
+        type: string
+        default: ''
+      bump:
+        description: 'When version is empty, which semver component to increment'
+        required: false
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+      publish:
+        description: 'Create git tag vX.Y.Z and GitHub Release'
+        required: true
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: armored-core-release-${{ github.event_name }}-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CMAKE_BUILD_TYPE: Release
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - name: Checkout (tags for auto-bump)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Normalize version / tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW="${{ github.event.inputs.version }}"
+            BUMP="${{ github.event.inputs.bump || 'patch' }}"
+            PUBLISH="${{ github.event.inputs.publish }}"
+          else
+            RAW="${{ github.ref_name }}"
+            BUMP="patch"
+            PUBLISH="true"
+          fi
+          RAW="$(printf '%s' "${RAW}" | tr -d '[:space:]')"
+          if [[ -z "${RAW}" ]]; then
+            LATEST="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1 || true)"
+            BASE="${LATEST#v}"
+            if [[ -z "${BASE}" && -f VERSION ]]; then
+              BASE="$(tr -d '[:space:]' <VERSION)"
+              BASE="${BASE#v}"
+            fi
+            BASE="${BASE:-0.0.0}"
+            BASE="${BASE%%[-+]*}"
+            IFS=. read -r MA MI PA <<<"${BASE}"
+            MA="${MA:-0}"; MI="${MI:-0}"; PA="${PA:-0}"
+            case "${BUMP}" in
+              major) MA=$((MA + 1)); MI=0; PA=0 ;;
+              minor) MI=$((MI + 1)); PA=0 ;;
+              *) PA=$((PA + 1)) ;;
+            esac
+            VER="${MA}.${MI}.${PA}"
+            TAG="v${VER}"
+            echo "Auto-bumped ${BUMP}: ${LATEST:-none} -> ${VER}"
+          else
+            VER="${RAW#v}"
+            if [[ ! "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][A-Za-z0-9.+-]*)?$ ]]; then
+              echo "::error::invalid version '${RAW}' (want X.Y.Z or vX.Y.Z)"
+              exit 1
+            fi
+            TAG="v${VER}"
+          fi
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] && \
+             git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::tag ${TAG} already exists - bump again or pass an explicit version"
+            exit 1
+          fi
+          echo "version=${VER}" >>"$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >>"$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >>"$GITHUB_OUTPUT"
+          echo "Using version ${VER} (tag ${TAG}), publish=${PUBLISH}"
+
+  build:
+    name: ${{ matrix.artifact }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact: linux-x64
+            shell: bash
+          - os: windows-2022
+            artifact: windows-x64
+            shell: 'msys2 {0}'
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Pin VERSION
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${RELEASE_VERSION}" >VERSION
+          echo "VERSION=$(cat VERSION)"
+
+      - name: Record framework revisions
+        shell: bash
+        run: bash psxrecomp/tools/ci/record_pins.sh
+
+      - name: Reject tracked game files and private build products
+        shell: bash
+        run: python scripts/setup_release.py tree
+
+      - name: Setup MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            python
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-vulkan-headers
+            mingw-w64-x86_64-shaderc
+            curl
+            zip
+            unzip
+            rsync
+            tar
+
+      - name: Install deps (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # X11 + xtst required when FetchContent builds SDL3 (XTEST).
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config rsync \
+            libgl1-mesa-dev libxtst-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev \
+            libasound2-dev libpulse-dev libudev-dev zip unzip \
+            libvulkan-dev glslc
+
+      # Headers + glslc are enough to compile PSX_HAVE_VULKAN (the runtime
+      # loads the ICD dynamically via SDL).
+      - name: Verify Vulkan build tools
+        run: |
+          set -euo pipefail
+          command -v glslc
+          HDR=""
+          for candidate in /mingw64/include/vulkan/vulkan.h /usr/include/vulkan/vulkan.h; do
+            if [[ -f "${candidate}" ]]; then
+              HDR="${candidate}"
+              break
+            fi
+          done
+          if [[ -z "${HDR}" ]]; then
+            echo "::error::vulkan/vulkan.h not found"
+            exit 1
+          fi
+          echo "Found ${HDR}"
+          if [[ "$HDR" == /mingw64/* ]]; then
+            echo "VULKAN_SDK=$(cygpath -m /mingw64)" >> "$GITHUB_ENV"
+          fi
+
+      # SDL3 is fetched and built statically; prefetch it over HTTP/1.1 because
+      # CMake's HTTP/2 download from github.com intermittently dies with
+      # REFUSED_STREAM.
+      - name: Cache SDL3 source
+        uses: actions/cache@v4
+        with:
+          path: .cache/sdl3-src
+          key: sdl3-3.4.10-src
+
+      - name: Prefetch SDL3 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT=".cache/sdl3-src"
+          sdl3_env() {
+            local abs="${OUT}"
+            if command -v cygpath >/dev/null 2>&1; then
+              abs="$(cygpath -m "${OUT}")"
+            elif [[ -d "${OUT}" ]]; then
+              abs="$(cd "${OUT}" && pwd)"
+            fi
+            echo "PSX_SDL3_SOURCE_DIR=${abs}" >>"$GITHUB_ENV"
+            echo "SDL3 source ready: ${abs}"
+          }
+          if [[ -f "${OUT}/CMakeLists.txt" ]]; then
+            sdl3_env
+            echo "SDL3 source cache hit"
+            exit 0
+          fi
+          chmod +x psxrecomp/tools/ci/prefetch_sdl3.sh
+          bash psxrecomp/tools/ci/prefetch_sdl3.sh --out-dir "${OUT}"
+          sdl3_env
+
+      - name: Setup ccache (Linux)
+        if: runner.os == 'Linux'
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: game-${{ matrix.artifact }}
+          max-size: 2G
+
+      - name: Build first-run setup hosts and package the SDK
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.artifact }}" == windows-x64 ]]; then
+            export PSXRECOMP_RUNTIME_BIN_DIR=/mingw64/bin
+            bash scripts/build_windows.sh
+          else
+            bash scripts/build_release.sh
+          fi
+
+      - name: Verify setup-only archive before upload
+        run: |
+          set -euo pipefail
+          ext=tar.gz
+          if [[ "${{ matrix.artifact }}" == windows-x64 ]]; then ext=zip; fi
+          archive="armored-core-recomp-${RELEASE_VERSION}-${{ matrix.artifact }}.$ext"
+          python3 scripts/setup_release.py archive "dist/$archive"
+          (cd dist && sha256sum -c "$archive.sha256")
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: armored-core-${{ matrix.artifact }}
+          path: |
+            dist/armored-core-recomp-${{ needs.prepare.outputs.version }}-${{ matrix.artifact }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout (for tagging on workflow_dispatch)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: false
+
+      - name: Flatten archives
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f \( -name 'armored-core-recomp-*.zip' -o -name 'armored-core-recomp-*.tar.gz' \) -exec cp -v {} dist/ \;
+          ls -la dist/
+
+      - name: Ensure release tag exists
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            git tag -a "${TAG}" -m "Armored Core Recomp ${TAG}"
+          fi
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: "Armored Core Recomp ${{ needs.prepare.outputs.tag }}"
+          files: |
+            dist/armored-core-recomp-*.zip
+            dist/armored-core-recomp-*.tar.gz
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          target_commitish: ${{ github.sha }}

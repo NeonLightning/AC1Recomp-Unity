@@ -1,0 +1,263 @@
+/* Real GL fixture, sharing the source-owned renderer stubs and setup helpers. */
+#define main scale_fixture_main
+#include "test_gl_scale_invariance.c"
+#undef main
+void gpu_hd_textures_track_upload(int x, int y, int w, int h, const uint16_t* words) {
+    (void)x; (void)y; (void)w; (void)h; (void)words;
+}
+void gpu_hd_textures_begin_upload(int x, int y, int w, int h) {
+    (void)x; (void)y; (void)w; (void)h;
+}
+void gpu_hd_textures_begin_copy(int sx, int sy, int dx, int dy, int w, int h) {
+    (void)sx; (void)sy; (void)dx; (void)dy; (void)w; (void)h;
+}
+void gpu_hd_textures_end_copy(void) {}
+void gpu_hd_textures_invalidate(int x, int y, int w, int h) {
+    (void)x; (void)y; (void)w; (void)h;
+}
+void present_shot_done(int ok) { (void)ok; }
+int host_osd_needs_present(void) { return 0; }
+int psx_present_vsync_owns_cadence(void) { return 0; }
+void latency_ring_mark(LatencyStage stage) { (void)stage; }
+void psx_host_sleep_ms(unsigned ms) { SDL_Delay(ms); }
+void psx_host_sleep_micros(unsigned us) { SDL_Delay((us + 999u) / 1000u); }
+int present_shot_take(char* out,int n) { (void)out; (void)n; return 0; }
+int host_osd_image(const uint32_t** p,int* w,int* h) { (void)p; (void)w; (void)h; return 0; }
+int host_osd_volume_image(const uint32_t** p,int* w,int* h) { return host_osd_image(p,w,h); }
+void host_osd_present_done(void) {}
+int psx_rewind_overlay_image(const uint32_t** p,int* w,int* h) { return host_osd_image(p,w,h); }
+float psx_rewind_slide(void) { return 0; }
+int psx_savestate_menu_overlay_image(const uint32_t** p,int* w,int* h) { return host_osd_image(p,w,h); }
+
+static void upload_checker(int depth,int stp) {
+    uint16_t page[128*128], palette[256];
+    for(int i=0;i<256;++i) palette[i]=0x03e0;
+    palette[1]=0x001f; palette[2]=0x7c00 | (stp?0x8000:0);
+    const int pitch=depth==0?32:depth==1?64:128;
+    for(int y=0;y<128;++y) for(int x=0;x<pitch;++x) {
+        uint16_t p=0;
+        if(depth==2) p=((x+y)&1)?palette[1]:palette[2];
+        else {
+            int bits=depth==0?4:8, count=16/bits;
+            for(int n=0;n<count;++n) p|=(uint16_t)((((x*count+n+y)&1)?1:2)<<(n*bits));
+        }
+        page[y*pitch+x]=p;
+    }
+    glb_vram_transfer_in(512,0,pitch,128,page);
+    glb_vram_transfer_in(512,256,256,1,palette);
+}
+static void triangle(int mode,int depth,int shift,int tracked) {
+    glb_set_texture_filter(mode);
+    glb_set_draw_area(0,0,319,239); glb_set_draw_offset(0,0);
+    glb_set_mask_bits(0,0); glb_set_semi_transparency(0,0);
+    glb_set_color_modulation(128,128,128,1);
+    glb_fill_rect(0,0,64,64,0x03e0);
+    glb_set_precise_triangle(tracked,20<<16,20<<16,44<<16,20<<16,20<<16,44<<16);
+    glb_draw_textured_triangle(20,20,shift,0,44,20,127+shift,0,20,44,shift,127,512,256,(uint16_t)(8|(depth<<7)));
+    gl_renderer_sync_cpu();
+    check(gl_renderer_fbo_peek(0,0,64,64,peek),"filter readback");
+}
+static int chroma(void) {
+    int total=0;
+    for(int y=23;y<29;++y) for(int x=23;x<29;++x) {
+        uint16_t c=peek[y*64+x]; total+=abs((c&31)-((c>>10)&31));
+        check(((c>>5)&31)==0,"palette decode does not pick unrelated green entries");
+    }
+    return total;
+}
+static void atlas_edge(int depth) {
+    uint16_t page[256*256], palette[256];
+    const int word_pixels=depth==0?4:depth==1?2:1, pitch=256/word_pixels;
+    for(int i=0;i<256;++i) palette[i]=0x03e0;
+    palette[2]=0x7c00;
+    for(int y=0;y<256;++y) for(int x=0;x<pitch;++x) {
+        const int inside=y<127 && x<128/word_pixels;
+        page[y*pitch+x]=depth==0?(inside?0x2222:0x1111):depth==1?(inside?0x0202:0x0101):(inside?0x7c00:0x03e0);
+    }
+    glb_vram_transfer_in(512,0,pitch,256,page);
+    glb_vram_transfer_in(512,256,256,1,palette);
+    glb_set_texture_filter(2); glb_fill_rect(0,0,64,64,0x001f);
+    // The first covered pixel lies barely inside the triangle. Its footprint
+    // extends below UV zero; wrapping before clamping would sample green at 255.
+    const int fraction=64881; // 0.99 pixels; renderer adds half a pixel
+    glb_set_precise_triangle(1,(20<<16)+fraction,(20<<16)+fraction,
+        (44<<16)+fraction,(20<<16)+fraction,(20<<16)+fraction,(44<<16)+fraction);
+    glb_draw_textured_triangle(20,20,0,0,44,20,127,0,20,44,0,127,512,256,(uint16_t)(8|(depth<<7)));
+    gl_renderer_sync_cpu();
+    check(gl_renderer_fbo_peek(0,0,64,64,peek),"atlas-edge readback");
+    check((peek[21*64+21]&0x7fff)==0x7c00,"footprint clamps before wrapping into far atlas row");
+}
+/* Bilinear neighbours at a 256-texel page edge. A sprite whose last texel is
+ * u/v=255 is red there and blue only on its own first column/row: wrapping a
+ * neighbour to 0 before the prim clamp lands on that blue edge (#719). A
+ * sprite that genuinely wraps past 255 must keep reading the wrapped texels. */
+static void page_edge(int depth) {
+    uint16_t page[256*256], palette[256];
+    const int word_pixels=depth==0?4:depth==1?2:1, pitch=256/word_pixels;
+    for(int i=0;i<256;++i) palette[i]=0x001f;
+    palette[1]=0x7c00; palette[2]=0x03e0;
+    for(int y=0;y<256;++y) for(int x=0;x<256;++x) {
+        const int index=(x==224 || y==224) ? 1 : x<16 ? 2 : 3;
+        const uint16_t texel=depth==2 ? palette[index] : (uint16_t)index;
+        uint16_t* word=&page[y*pitch+x/word_pixels];
+        if(depth==2) *word=texel;
+        else {
+            const int bits=16/word_pixels, shift=(x%word_pixels)*bits;
+            if(x%word_pixels==0) *word=0;
+            *word|=(uint16_t)(texel<<shift);
+        }
+    }
+    glb_vram_transfer_in(512,0,pitch,256,page);
+    glb_vram_transfer_in(512,256,256,1,palette);
+    glb_set_draw_area(0,0,319,239); glb_set_draw_offset(0,0);
+    glb_set_mask_bits(0,0); glb_set_semi_transparency(0,0);
+    glb_set_color_modulation(128,128,128,1);
+    const uint16_t tp=(uint16_t)(8|(depth<<7));
+    for(int mode=0;mode<2;++mode) {
+        glb_set_texture_filter(mode);
+        glb_fill_rect(0,0,128,64,0);
+        /* 2x magnified, so the edge pixels' footprints reach past 255. */
+        glb_draw_textured_rect_scaled(20,0,64,64,224,224,256,256,512,256,tp);
+        glb_draw_textured_rect_scaled(90,40,32,8,248,0,264,4,512,256,tp);
+        gl_renderer_sync_cpu();
+        check(gl_renderer_fbo_peek(0,0,128,64,peek),"page-edge readback");
+        int seam=0, wrapped=0;
+        for(int i=4;i<64;++i) {
+            seam+=(peek[i*128+83]&0x7fff)!=0x001f;
+            seam+=(peek[63*128+20+i]&0x7fff)!=0x001f;
+        }
+        for(int y=40;y<48;++y) for(int x=108;x<120;++x)
+            wrapped+=(peek[y*128+x]&0x7fff)!=0x03e0;
+        printf("page-edge depth=%d filter=%d seam=%d wrapped=%d\n",depth,mode,seam,wrapped);
+        check(seam==0,"page-edge neighbours do not wrap to the prim's far side");
+        check(wrapped==0,"a sprite past u=255 still samples the wrapped texels");
+    }
+    glb_set_texture_filter(0);
+}
+/* Compare mixed sampling modes with the original filter-boundary
+ * submission. Include overlap, STP masking, perspective, native-wide margins
+ * and scaled pixels: a lower batch count is useful only if all stay identical. */
+static void mixed_filter_scene(int depth,int mask_check,int semi,int separate,
+                               uint64_t hashes[3],uint64_t* batches) {
+    upload_checker(depth,mask_check || semi);
+    glb_set_draw_area(0,0,319,239); glb_set_draw_offset(0,0);
+    glb_set_mask_bits(0,0); glb_set_semi_transparency(0,0);
+    glb_set_color_modulation(128,128,128,1);
+    glb_fill_rect(0,0,320,240,0x03e0);
+    /* Clear the reveal too, including untouched rows, before hashing it. */
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,g_wide_cur);
+    glDisable(GL_SCISSOR_TEST); glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glStencilMask(0xff); glClearColor(0,0,0,0); glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
+    glb_set_mask_bits(0,mask_check); glb_set_semi_transparency(semi,0);
+    uint64_t before=s_batch_total;
+    int previous_filter=-1;
+    for(int i=0;i<9;++i) {
+        int x=-24+i*6, y=16+i*2, mode=i%3;
+        int tracked=i!=5; /* stable mode must keep this untracked primitive sharp */
+        int filter=mode==2 && !tracked ? 0 : mode;
+        /* Recreate the old uniform batch key. Keeping equal-filter primitives
+         * together matters under destination-mask checking: their stencil
+         * update is deferred to the end of that original batch too. */
+        if(separate && filter!=previous_filter) flush_tex_batch();
+        previous_filter=filter;
+        glb_set_texture_filter(mode);
+        glb_set_precise_triangle(tracked,x*65536,y*65536,
+            (x+60)*65536,y*65536,x*65536,(y+48)*65536);
+        glb_set_perspective_triangle(tracked,1.0f,0.8f,0.6f);
+        glb_draw_textured_triangle(x,y,0,0,x+60,y,127,0,x,y+48,0,127,
+                                  512,256,(uint16_t)(8|(depth<<7)));
+    }
+    gl_renderer_sync_cpu();
+    *batches=s_batch_total-before;
+    check(gl_renderer_fbo_peek(0,0,320,240,peek),"mixed filters native readback");
+    hashes[0]=fnv(peek,320*240*2,0xcbf29ce484222325ull);
+    int scale=s_out_scale, w=320*scale,h=240*scale,ow=0,oh=0;
+    uint32_t* pixels=(uint32_t*)malloc((size_t)426*512*scale*scale*4);
+    check(pixels!=NULL,"mixed filters image allocation");
+    if(!pixels) return;
+    int got=gl_renderer_read_display_hires(0,0,320,240,pixels,w*h,&ow,&oh);
+    check(got==w*h && ow==w && oh==h,"mixed filters scaled readback");
+    hashes[1]=fnv(pixels,(size_t)got*4,0xcbf29ce484222325ull);
+    w=426*scale; h=512*scale;
+    got=glb_wide_dump_full(pixels,w*h,&ow,&oh,0);
+    check(got==w*h && ow==w && oh==h,"mixed filters wide readback");
+    hashes[2]=fnv(pixels,(size_t)got*4,0xcbf29ce484222325ull);
+    free(pixels);
+}
+static void mixed_filter_batches(void) {
+    for(int scale=1;scale<=5;scale+=4) {
+        glb_set_scale(scale);
+        glb_wide_configure(426,53); glb_wide_set_target(0);
+        for(int depth=0;depth<3;++depth) for(int kind=0;kind<3;++kind) {
+            uint64_t ref[3]={0},batch[3]={0},nr=0,nb=0;
+            mixed_filter_scene(depth,kind==1,kind==2,1,ref,&nr);
+            mixed_filter_scene(depth,kind==1,kind==2,0,batch,&nb);
+            check(memcmp(ref,batch,sizeof ref)==0,
+                  "mixed filters preserve native, scaled and wide pixels");
+            if(kind==0) check(nb<nr,"mixed opaque filters coalesce into fewer batches");
+            else check(nb==nr,"mask checking and semi transparency keep original boundaries");
+            printf("mixed scale=%d depth=%d kind=%d batches=%llu->%llu\n",
+                scale,depth,kind,(unsigned long long)nr,(unsigned long long)nb);
+        }
+    }
+    glb_set_mask_bits(0,0); glb_set_semi_transparency(0,0);
+    glb_wide_configure(0,0); glb_set_scale(1);
+}
+int main(void) {
+    if(SDL_Init(SDL_INIT_VIDEO)!=0) return 2;
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_Window* win=SDL_CreateWindow("Filtering hidden test",0,0,128,128,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);
+    if(!win) return 2;
+    glb_init(vram); glb_set_scale(1); gl_renderer_set_swap_interval(0);
+    if(!gl_renderer_init_context(win)) return 2;
+    for(int depth=0;depth<3;++depth) {
+        upload_checker(depth,0);
+        triangle(0,depth,0,1); int nearest=chroma();
+        triangle(2,depth,0,1); int stable=chroma();
+        printf("depth=%d nearest_chroma=%d stable_chroma=%d\n",depth,nearest,stable);
+        check(stable<nearest/2,"minified checkerboard aliases less");
+        triangle(0,depth,0,0); uint64_t hud=fnv(peek,64*64*2,0xcbf29ce484222325ull);
+        triangle(2,depth,0,0);
+        check(hud==fnv(peek,64*64*2,0xcbf29ce484222325ull),"untracked UI remains nearest");
+        // A texture window redirects every tap into an 8x8 region. Poison
+        // surrounding palette entries so filtering across its edge is visible.
+        upload_checker(depth,0);
+        const int word_pixels=depth==0?4:depth==1?2:1;
+        const int width=8/word_pixels;
+        uint16_t patch[64];
+        for(int i=0;i<width*8;++i) patch[i]=depth==0?0x2222:depth==1?0x0202:0x7c00;
+        glb_vram_transfer_in(512+32/word_pixels,32,width,8,patch);
+        glb_set_texture_window(31u | (31u<<5) | (4u<<10) | (4u<<15));
+        for(int mode=1;mode<3;++mode) {
+            triangle(mode,depth,0,1);
+            for(int y=21;y<26;++y) for(int x=21;x<26;++x)
+                check((peek[y*64+x]&0x7fff)==0x7c00,"all filter taps respect texture window");
+        }
+        glb_set_texture_window(0);
+        atlas_edge(depth);
+        page_edge(depth);
+    }
+    // A different CLUT after a prior draw must immediately change the filtered
+    // result. No stale mip chain or palette-index averaging may survive it.
+    upload_checker(0,0);
+    uint16_t blue[]={0,0x7c00,0x7c00};
+    glb_vram_transfer_in(512,256,3,1,blue);
+    triangle(2,0,0,1);
+    check((peek[24*64+24]&0x7fff)==0x7c00,"live palette update changes filtered color");
+    // Cutouts and STP remain the center texel's classification.
+    uint16_t transparent[32*128]={0};
+    glb_vram_transfer_in(512,0,32,128,transparent);
+    triangle(2,0,0,1);
+    check(peek[24*64+24]==0x03e0,"zero texel remains a cutout");
+    upload_checker(2,1); triangle(2,2,0,1);
+    check((peek[24*64+24]&0x7fff)==0x001f || (peek[24*64+24]&0xffff)==0xfc00,
+          "filter never averages colors across opaque and STP classes");
+    mixed_filter_batches();
+    check(glGetError()==GL_NO_ERROR,"GL errors");
+    printf("checks=%d failures=%d\n",checks,failures);
+    gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
+    return failures?1:0;
+}

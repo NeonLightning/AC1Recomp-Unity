@@ -1,0 +1,139 @@
+using UnityEngine;
+using System.IO;
+using System.Collections.Generic;
+
+sealed class AC1Display
+{
+    readonly string runtime, title, mods, launcher, session;
+    long stamp;
+    float poll;
+    int width, mode=-1, vsync=-1;
+    bool lock30;
+    public float Aspect {get;private set;} = 16f/9;
+    public bool Smooth {get;private set;}
+    public float Scanlines {get;private set;}
+    public int Model {get;private set;}
+
+    public AC1Display(string root) {
+        root=System.Environment.GetEnvironmentVariable("AC1_DATA")??Path.Combine(root,".local");
+        runtime=Path.Combine(root,"settings.toml");
+        title=Path.Combine(root,"games",System.Environment.GetEnvironmentVariable("AC1_TITLE")??"armored-core","settings.toml");
+        mods=Path.Combine(root,"mods/state.toml");
+        launcher=Path.Combine(root,"launcher.ini");
+        string link=System.Environment.GetEnvironmentVariable("AC1_LINK_FOLDER");
+        if (!string.IsNullOrEmpty(link)) {
+            runtime=Path.Combine(link,"settings.toml");
+            title=Path.Combine(link,"games/armored-core/settings.toml");
+            mods=Path.Combine(link,"mods/state.toml");
+        }
+        string token=System.Environment.GetEnvironmentVariable("AC1_RETURN_FILE");
+        session=string.IsNullOrEmpty(token)?null:token+".video";
+        Refresh();
+    }
+
+    // Only the simple scalar fields written by the packaged launcher are used.
+    static Dictionary<string,string> Read(string path,string section) {
+        var values=new Dictionary<string,string>();
+        if (!File.Exists(path)) return values;
+        bool feature=section.StartsWith("@"), active=section=="", enabled=false;
+        foreach (var source in File.ReadAllLines(path)) {
+            string line=source.Trim();
+            if (line.StartsWith("[")) {
+                if (!feature) active=line=="["+section+"]";
+                else if (line=="[[feature]]") { active=false; enabled=false; }
+                continue;
+            }
+            int eq=line.IndexOf('=');
+            if (eq<1) continue;
+            string k=line.Substring(0,eq).Trim(),v=line.Substring(eq+1).Trim().Trim('"');
+            if (feature && k=="id") active="@"+v==section;
+            if (active && k=="enabled") enabled=v=="true";
+            if (active && (!feature || enabled)) values[k]=v;
+        }
+        return values;
+    }
+    static string Get(Dictionary<string,string> d,string k,string fallback="") {
+        return d.TryGetValue(k,out var v) ? v : fallback;
+    }
+    static int Number(Dictionary<string,string> d,string k,int fallback) {
+        return int.TryParse(Get(d,k),out var n) ? n : fallback;
+    }
+
+    public Texture2D Bezel {get;private set;}
+    public float Inset => Bezel ? 1.10f : 1f;
+    string artwork;
+    void SetBezel(string path) {
+        if (path==artwork) return;
+        artwork=path;
+        if (Bezel) Object.Destroy(Bezel);
+        Bezel=null;
+        if (string.IsNullOrEmpty(path)) return;
+        if (!Path.IsPathRooted(path)) path=Path.Combine(Path.GetDirectoryName(runtime),path);
+        if (!File.Exists(path) || new FileInfo(path).Length>33554432) return;
+        var image=new Texture2D(2,2,TextureFormat.RGBA32,false);
+        if (!image.LoadImage(File.ReadAllBytes(path),true)) {
+            Object.Destroy(image);
+            Debug.LogWarning("Cannot decode bezel "+path);
+            return;
+        }
+        image.wrapMode=TextureWrapMode.Clamp;
+        Bezel=image;
+        Debug.Log("AC1 Unity bezel "+path);
+    }
+
+    public void Refresh() {
+        if (Time.unscaledTime<poll) return;
+        poll=Time.unscaledTime+.5f;
+        try {
+            long live=File.GetLastWriteTimeUtc(runtime).Ticks, saved=File.GetLastWriteTimeUtc(title).Ticks;
+            long next=live+saved+File.GetLastWriteTimeUtc(mods).Ticks+File.GetLastWriteTimeUtc(launcher).Ticks;
+            if (session!=null) next+=File.GetLastWriteTimeUtc(session).Ticks;
+            if (next==stamp) return;
+            var video=Read(live>saved?runtime:title,"video");
+            if (!video.ContainsKey("fullscreen")) return;
+            var hub=Read(launcher,"");
+            var bezel=Read(mods,"@bezel");
+            SetBezel(Get(bezel,"artwork"));
+            var image=Read(mods,"@image-filtering");
+            var crt=Read(mods,"@crt-filter");
+            string aspect=Get(video,"aspect_ratio");
+            var menu=Read(session,"");
+            int selected=Number(menu,"aspect",-1);
+            if (selected>=0) aspect=selected==0?"4:3":selected==2?"21:9":"16:9";
+            float previousAspect=Aspect;
+            Aspect=aspect=="4:3"?4f/3:aspect=="21:9"?21f/9:16f/9;
+            int w=Mathf.Clamp(Number(video,"window_width",1280),320,7680);
+            int requested=Number(menu,"width",-1);
+            if (requested>=320 && requested<=2560) w=requested;
+            int m=Number(video,"fullscreen",0);
+            bool resize=w!=width || m!=mode || Aspect!=previousAspect;
+            mode=m; width=w;
+            if (resize) Resize(mode!=0);
+            int sync=Get(video,"vsync")=="immediate"?0:1;
+            bool cap=Get(hub,"lock_30fps")=="1";
+            int limit=Number(menu,"cap",-1);
+            if (limit>=0) cap=limit!=0;
+            if (sync!=vsync || cap!=lock30) {
+                vsync=sync; lock30=cap;
+                QualitySettings.vSyncCount=cap?0:sync;
+                Application.targetFrameRate=cap?30:sync==0?60:-1;
+            }
+            Smooth=Get(image,"smoothing",Get(video,"antialiasing")=="true"?"smooth":"sharp")=="smooth";
+            string model=Get(crt,"screen_model",Get(video,"crt_filter"));
+            Model=model=="crt"?1:model=="composite"?2:model=="trinitron"?3:0;
+            Scanlines=Get(crt,"scanlines",Get(video,"scanlines")=="true"?"on":"off")=="on" ?
+                Mathf.Clamp01(Number(crt,"scanline_strength",50)/100f):0;
+            Debug.Log($"AC1 display mode={mode} width={width} aspect={aspect} vsync={sync} lock30={cap} smooth={Smooth} screen={model} scanlines={Scanlines}");
+            stamp=next;
+        } catch(IOException) { }
+    }
+    public void Close() {
+        if (Bezel) Object.Destroy(Bezel);
+        if (session!=null && File.Exists(session)) File.Delete(session);
+    }
+    public void Resize(bool full) {
+        if (Application.isEditor) return;
+        if (full) Screen.SetResolution(Display.main.systemWidth,Display.main.systemHeight,FullScreenMode.FullScreenWindow);
+        else Screen.SetResolution(width,Mathf.FloorToInt(width/Aspect+.0001f),FullScreenMode.Windowed);
+    }
+}

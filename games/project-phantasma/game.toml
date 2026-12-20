@@ -1,0 +1,71 @@
+# Autofilled by tools/new_project_layout/probe_disc.py from your legal dump.
+# Review before shipping. Runtime quirks / overlay seeds still need hand work.
+
+[game]
+name = "Armored Core: Project Phantasma"
+id = "SLUS-00670"
+players = 2
+exe = "games/project-phantasma/disc/SLUS_006.70"
+disc = "games/project-phantasma/disc/Armored Core - Project Phantasma (USA).cue"
+load_address = "0x80011000"
+entry_pc = "0x80011E94"
+text_size = "0x0002B000"
+stack_base = "0x801FFFF0"
+
+# Digests are for data Track 01 (first BINARY FILE / TRACK 01).
+[prepare_disc]
+out_dir = "games/project-phantasma/disc"
+bin_name = "Armored Core - Project Phantasma (USA).bin"
+cue_name = "Armored Core - Project Phantasma (USA).cue"
+boot_exe = "SLUS_006.70"
+# US retail, then swosho UNDUB v1.1-beta.
+known_sizes = [454072416, 461544720]
+known_md5 = [
+  "91badb09339ee7e3b6d235609e8da1be",
+  "9cbf5c5e4a42a0199b262a82141c43ec",
+]
+known_sha1 = [
+  "0d3b5bbf3f860fad1482c242566b2ba890f314e2",
+  "3975c9bac127803e99202221524c3c8e56f88740",
+]
+known_crc32 = [
+  "aaa1ef9c",
+  "e5fafe9c",
+]
+
+[recompiler]
+seeds = "games/project-phantasma/seeds/ghidra_funcs.txt"
+out_dir = "games/project-phantasma/generated"
+strict = true
+
+[runtime]
+window_title = "Armored Core: Project Phantasma Recompiled"
+memcard_dir = "saves"
+overlay_cache = true
+
+[video]
+renderer = "opengl"
+render_thread = true
+aspect_ratio = "16:9"
+
+[widescreen]
+offer = true
+gte_game_mode = true
+# Only widen combat. Menus project dialog frames in 3D and draw text in 2D.
+# US overlay instruction at the same address in missions/AC Test and Arena, respectively.
+gameplay_state_addr = "0x80074388"
+gameplay_state_values = ["0x0C01D093", "0x0C01D05C"]
+# Keep the whole world in one projection, including the wide edges.
+native_wide = false
+
+[controller]
+default_mode = "digital"
+lock_mode = true
+offer_dual_analog_buttons = true
+
+# Online mount gate: digests + track count + optional TOC fingerprint
+# (see docs/NETPLAY.md).
+[netplay]
+require_cue = true
+required_tracks = 1
+required_disc_fp = "1b8cdff66b85737755b650a44983af575a6768f21c91562389173b80bb11deb8"

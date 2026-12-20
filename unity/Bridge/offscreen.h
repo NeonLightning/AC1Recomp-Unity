@@ -1,0 +1,44 @@
+#pragma once
+#define AC1_WIDTH 960
+#define AC1_HEIGHT 540
+#define AC1_BYTES (AC1_WIDTH * AC1_HEIGHT * 4)
+// One request at a time. The producer never touches the reader's bank.
+enum { AC1_DISPLAY, AC1_IDLE, AC1_WRITE0, AC1_WRITE1, AC1_READY, AC1_MESH0, AC1_MESH1, AC1_REPEAT };
+#define AC1_MAX_VERTS 49152
+#define AC1_VRAM_BYTES (1024*512*2)
+typedef struct {
+    int count,x,y,w,h,serial;
+    unsigned char vram[AC1_VRAM_BYTES];
+    float vertex[AC1_MAX_VERTS][24];
+} AC1Scene;
+typedef struct {
+    unsigned char pixels[2][AC1_BYTES];
+    int state;
+    AC1Scene scene[2];
+} AC1Frames;
+#define AC1_QUEUE_SIZE 128
+typedef struct {
+    AC1Frames frames;
+    unsigned int head,tail;
+    unsigned char input[AC1_QUEUE_SIZE][14];
+} AC1Channel;
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <stdlib.h>
+static inline void *ac_map_channel(const char *id) {
+    return MapViewOfFile((HANDLE)(uintptr_t)strtoull(id,NULL,10),FILE_MAP_ALL_ACCESS,
+                         0,0,sizeof(AC1Channel));
+}
+#else
+#include <sys/shm.h>
+static inline void *ac_map_channel(const char *id) {
+    struct shmid_ds info;
+    if (shmctl(atoi(id),IPC_STAT,&info) || info.shm_segsz!=sizeof(AC1Channel)) return NULL;
+    void *ptr=shmat(atoi(id),NULL,0);
+    return ptr==(void*)-1 ? NULL : ptr;
+}
+#endif

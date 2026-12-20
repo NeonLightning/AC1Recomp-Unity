@@ -1,0 +1,758 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "AC1Recomp",
+  "repo": "NeonLightning/AC1Recomp",
+  "retroachievements": true,
+  "games": [
+    {
+      "id": "ac1",
+      "name": "Armored Core",
+      "args": [
+        "--title=armored-core"
+      ],
+      "inputs": [
+        "ac1"
+      ]
+    },
+    {
+      "id": "acpp",
+      "name": "Armored Core: Project Phantasma",
+      "args": [
+        "--title=project-phantasma"
+      ],
+      "inputs": [
+        "acpp"
+      ]
+    },
+    {
+      "id": "acmoa",
+      "name": "Armored Core: Master of Arena",
+      "args": [
+        "--title=master-of-arena"
+      ],
+      "inputs": [
+        "moa1",
+        "moa2"
+      ]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "ac1",
+      "label": "Armored Core (USA, original or rerelease)",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin",
+            "iso"
+          ]
+        }
+      ],
+      "help": "Choose US v1.0 (SCUS-94182) or v1.1 (SLUS-01323). Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta on the US reprint.",
+      "check": {
+        "iso9660": "SYSTEM.CNF",
+        "ids": [
+          "SCUS-94182",
+          "SLUS-01323"
+        ]
+      },
+      "dumps": [
+        {
+          "name": "Armored Core (USA v1.0, SCUS-94182)",
+          "size": 524759424,
+          "crc32": "f0e0806d"
+        },
+        {
+          "name": "Armored Core (USA v1.1, SLUS-01323)",
+          "size": 524759424,
+          "crc32": "32d117f3"
+        },
+        {
+          "name": "Armored Core (USA v1.1, SLUS-01323) – swosho UNDUB v1.1-beta",
+          "size": 526419936,
+          "crc32": "37f01718"
+        }
+      ]
+    },
+    {
+      "id": "acpp",
+      "label": "Armored Core: Project Phantasma (USA, SLUS-00670)",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin",
+            "iso"
+          ]
+        }
+      ],
+      "help": "Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta.",
+      "check": {
+        "iso9660": "SLUS_006.70",
+        "ids": [
+          "SLUS-00670"
+        ]
+      },
+      "dumps": [
+        {
+          "name": "Armored Core: Project Phantasma (USA, SLUS-00670)",
+          "size": 454072416,
+          "crc32": "aaa1ef9c"
+        },
+        {
+          "name": "Armored Core: Project Phantasma (USA, SLUS-00670) – swosho UNDUB v1.1-beta",
+          "size": 461544720,
+          "crc32": "e5fafe9c"
+        }
+      ]
+    },
+    {
+      "id": "moa1",
+      "label": "Armored Core: Master of Arena Disc 1 (USA, SLUS-01030)",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin",
+            "iso"
+          ]
+        }
+      ],
+      "help": "Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta.",
+      "check": {
+        "iso9660": "SLUS_010.30",
+        "ids": [
+          "SLUS-01030"
+        ]
+      },
+      "dumps": [
+        {
+          "name": "Armored Core: Master of Arena Disc 1 (USA, SLUS-01030)",
+          "size": 700507920,
+          "crc32": "446ae06c"
+        },
+        {
+          "name": "Armored Core: Master of Arena Disc 1 (USA, SLUS-01030) – swosho UNDUB v1.1-beta",
+          "size": 701865024,
+          "crc32": "221ba210"
+        }
+      ]
+    },
+    {
+      "id": "moa2",
+      "label": "Armored Core: Master of Arena Disc 2 (USA, SLUS-01081)",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin",
+            "iso"
+          ]
+        }
+      ],
+      "help": "Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta.",
+      "check": {
+        "iso9660": "SLUS_010.81",
+        "ids": [
+          "SLUS-01081"
+        ]
+      },
+      "dumps": [
+        {
+          "name": "Armored Core: Master of Arena Disc 2 (USA, SLUS-01081)",
+          "size": 700507920,
+          "crc32": "9afeb2c5"
+        },
+        {
+          "name": "Armored Core: Master of Arena Disc 2 (USA, SLUS-01081) – swosho UNDUB v1.1-beta",
+          "size": 701865024,
+          "crc32": "3462cb30"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "ArmoredCoreLauncher.exe",
+      "ArmoredCoreLauncher",
+      "AppRun"
+    ],
+    "args": [
+      "--prepare",
+      "--ac1={input:ac1}",
+      "--acpp={input:acpp}",
+      "--moa1={input:moa1}",
+      "--moa2={input:moa2}"
+    ],
+    "label": "Verify discs and build selected games",
+    "done": [
+      "{data}/games/prepared.json"
+    ],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": [
+      "ArmoredCoreLauncher.exe",
+      "ArmoredCoreLauncher",
+      "AppRun"
+    ]
+  },
+  "config": [
+    {
+      "format": "toml",
+      "file": [
+        {
+          "path": "{data}/settings.toml"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Display mode",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "video.fullscreen": "0"
+          }
+        },
+        {
+          "label": "Borderless",
+          "set": {
+            "video.fullscreen": "1"
+          }
+        },
+        {
+          "label": "Exclusive fullscreen",
+          "set": {
+            "video.fullscreen": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "video.fullscreen": "0"
+      }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect ratio",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "4:3",
+          "set": {
+            "video.aspect_ratio": "\"4:3\""
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "video.aspect_ratio": "\"16:9\""
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "video.aspect_ratio": "\"21:9\""
+          }
+        }
+      ],
+      "defaults": {
+        "video.aspect_ratio": "\"16:9\""
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "Vertical sync",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "video.vsync": "\"on\""
+          }
+        },
+        {
+          "label": "Adaptive",
+          "set": {
+            "video.vsync": "\"adaptive\""
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video.vsync": "\"immediate\""
+          }
+        }
+      ],
+      "defaults": {
+        "video.vsync": "\"on\""
+      }
+    },
+    {
+      "id": "renderer",
+      "label": "Renderer",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "OpenGL",
+          "set": {
+            "video.renderer": "\"opengl\""
+          }
+        },
+        {
+          "label": "Vulkan",
+          "set": {
+            "video.renderer": "\"vulkan\""
+          }
+        },
+        {
+          "label": "Software",
+          "set": {
+            "video.renderer": "\"software\""
+          }
+        }
+      ],
+      "defaults": {
+        "video.renderer": "\"opengl\""
+      },
+      "advanced": true
+    },
+    {
+      "id": "low_latency",
+      "label": "Low latency input",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video.low_latency_input": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video.low_latency_input": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video.low_latency_input": "true"
+      },
+      "advanced": true
+    },
+    {
+      "id": "fast_boot",
+      "label": "Fast boot",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video.fast_boot": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video.fast_boot": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video.fast_boot": "false"
+      }
+    },
+    {
+      "id": "skip_fmv",
+      "label": "Skip movies",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video.auto_skip_fmv": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video.auto_skip_fmv": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video.auto_skip_fmv": "false"
+      }
+    },
+    {
+      "id": "fast_forward_speed",
+      "label": "Fast-forward speed",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "1x",
+          "set": {
+            "hotkeys.fast_forward_speed": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "hotkeys.fast_forward_speed": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "hotkeys.fast_forward_speed": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "hotkeys.fast_forward_speed": "4"
+          }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "hotkeys.fast_forward_speed": "5"
+          }
+        }
+      ],
+      "defaults": {
+        "hotkeys.fast_forward_speed": "4"
+      }
+    },
+    {
+      "id": "forward_mode",
+      "label": "Fast-forward button",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "Hold",
+          "set": {
+            "hotkeys.fast_forward_mode": "\"hold\""
+          }
+        },
+        {
+          "label": "Toggle",
+          "set": {
+            "hotkeys.fast_forward_mode": "\"toggle\""
+          }
+        }
+      ],
+      "defaults": {
+        "hotkeys.fast_forward_mode": "\"hold\""
+      }
+    },
+    {
+      "id": "save_loading",
+      "label": "Faster save loading (Armored Core)",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "On",
+          "args": []
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--save-loading=off"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "disc",
+      "label": "Master of Arena starting disc",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "Last used",
+          "args": []
+        },
+        {
+          "label": "Disc 1",
+          "args": [
+            "--disc=1"
+          ]
+        },
+        {
+          "label": "Disc 2",
+          "args": [
+            "--disc=2"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Audio",
+      "slider": {
+        "key": "audio.volume",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%.0f"
+      },
+      "defaults": {
+        "audio.volume": "100"
+      }
+    },
+    {
+      "id": "forward_audio",
+      "label": "Audio during fast-forward",
+      "group": "Audio",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hotkeys.fast_forward_audio": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hotkeys.fast_forward_audio": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "hotkeys.fast_forward_audio": "true"
+      }
+    },
+    {
+      "id": "mod_resolution",
+      "label": "Internal resolution",
+      "group": "Bundled mods",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "Native",
+          "args": [
+            "--mod-resolution=off"
+          ]
+        },
+        {
+          "label": "2x",
+          "args": [
+            "--mod-resolution=2x"
+          ]
+        },
+        {
+          "label": "3x",
+          "args": [
+            "--mod-resolution=3x"
+          ]
+        },
+        {
+          "label": "4x",
+          "args": [
+            "--mod-resolution=4x"
+          ]
+        },
+        {
+          "label": "6x",
+          "args": [
+            "--mod-resolution=6x"
+          ]
+        },
+        {
+          "label": "8x",
+          "args": [
+            "--mod-resolution=8x"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "mod_crt",
+      "label": "Screen filter",
+      "group": "Bundled mods",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-crt=off"
+          ]
+        },
+        {
+          "label": "CRT",
+          "args": [
+            "--mod-crt=crt"
+          ]
+        },
+        {
+          "label": "Composite",
+          "args": [
+            "--mod-crt=composite"
+          ]
+        },
+        {
+          "label": "Trinitron",
+          "args": [
+            "--mod-crt=trinitron"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "mod_audio",
+      "label": "Enhanced audio",
+      "group": "Bundled mods",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-audio=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-audio=off"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "mod_loading",
+      "label": "Fast CD loading",
+      "group": "Bundled mods",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-loading=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-loading=off"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "mod_rewind",
+      "label": "Rewind",
+      "group": "Bundled mods",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-rewind=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-rewind=off"
+          ]
+        }
+      ],
+      "in": "args"
+    }
+  ],
+  "saves": [
+    "{data}/saves"
+  ],
+  "folders": {
+    "mods": [
+      {
+        "path": "{data}/mods/packages"
+      }
+    ],
+    "textures": [
+      {
+        "path": "{data}/mods/texture-packs"
+      }
+    ],
+    "saves": [
+      {
+        "path": "{data}/saves"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/logs"
+      }
+    ],
+    "game": [
+      {
+        "path": "{data}/games"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "open": "mods"
+    },
+    {
+      "id": "textures",
+      "label": "Open Texture Packs Folder",
+      "open": "textures"
+    },
+    {
+      "id": "saves",
+      "label": "Open Saves Folder",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Open Setup Logs",
+      "open": "logs"
+    }
+  ],
+  "exit_codes": {
+    "20": "Setup is missing or out of date. Run Easy Setup for this game again."
+  }
+}

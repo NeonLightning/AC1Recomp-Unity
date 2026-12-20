@@ -1,0 +1,83 @@
+# Autofilled by tools/new_project_layout/probe_disc.py from your legal dump.
+# Review before shipping. Runtime quirks / overlay seeds still need hand work.
+
+[game]
+name = "AC1"
+id = "SCUS-94182"
+players = 1
+exe = "games/armored-core/disc/SCUS_941.82"
+disc = "games/armored-core/disc/Armored Core.cue"
+load_address = "0x80011000"
+entry_pc = "0x80011E6C"
+text_size = "0x00029000"
+stack_base = "0x801FFFF0"
+
+# Digests are for data Track 01 (first BINARY FILE / TRACK 01).
+[prepare_disc]
+out_dir = "games/armored-core/disc"
+bin_name = "Armored Core.bin"
+cue_name = "Armored Core.cue"
+boot_exe = "SCUS_941.82"
+# US original, US reprint and swosho UNDUB v1.1-beta (reprint base).
+known_boot_exes = ["SCUS_941.82", "SLUS_013.23", "SLUS_013.23"]
+known_sizes = [524759424, 524759424, 526419936]
+known_md5 = [
+  "9a1e568c12e921ec51fd65dbe8ed8c53",
+  "34a3f5ea63ac6a6e9753e5fd38425d7e",
+  "054a27ddd35a446e7db593e826e30dc7",
+]
+known_sha1 = [
+  "13ca2ba5279ddf6cef410bea1d2184d5afb1c284",
+  "9b4c1b5115804e16df7d254128594017857f3653",
+  "aadf72d427ab289c0b7329201813295935496fad",
+]
+known_crc32 = [
+  "f0e0806d",
+  "32d117f3",
+  "37f01718",
+]
+
+[recompiler]
+seeds = "games/armored-core/seeds/ghidra_funcs.txt"
+out_dir = "games/armored-core/generated"
+strict = true
+
+[overlay_build]
+prefer_system_clang = true
+
+[runtime]
+# Fast-forward only. The movie reader polls a RAM queue with a register timeout.
+idle_skip_store_counter_sites = ["0x800A4C94"]
+window_title = "AC1 Recompiled"
+memcard_dir = "saves"
+overlay_cache = true
+
+[video]
+renderer = "opengl"
+render_thread = true
+offer_vulkan = true
+aspect_ratio = "16:9"
+
+[widescreen]
+offer = true
+gte_game_mode = true
+# Startup dialogs project their frames in 3D but draw the text in 2D.
+# Keep both at 4:3 until the AC1 player controller owns the actor slot
+# (AcAnalog::ac1.actor + 0x54, shared by the two US disc revisions).
+gameplay_state_addr = "0x801A270C"
+gameplay_state_values = ["0x8008080C"]
+# Keep the whole world in one projection, including the wide edges.
+native_wide = false
+
+[controller]
+default_mode = "digital"
+lock_mode = true
+offer_dual_analog_buttons = true
+
+# Online mount gate: digests + track count + optional TOC fingerprint
+# (see docs/NETPLAY.md).
+multitap_analog = false
+[netplay]
+require_cue = true
+required_tracks = 1
+required_disc_fp = "0f130ee725207a0526831b415dbc42937ca5daef2339b126e331243a21bced51"

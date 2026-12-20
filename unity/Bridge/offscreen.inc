@@ -1,0 +1,133 @@
+#include "offscreen.h"
+static int make_image(VkFormat,int,int,VkImageUsageFlags,VkImageAspectFlags,
+                      VkImage*,VkDeviceMemory*,VkImageView*);
+static AC1Frames *unity;
+static VkDeviceMemory unity_mem[VK_FRAMES], read_mem;
+static VkBuffer read_buf;
+static void *read_map;
+
+#include "triangles.inc"
+#include "readback.inc"
+static void unity_release(void) {
+    if (!unity) return;
+    transfer_shutdown();
+    __atomic_store_n(&unity->state, AC1_DISPLAY, __ATOMIC_RELEASE);
+#ifdef _WIN32
+    UnmapViewOfFile(unity);
+#else
+    shmdt(unity);
+#endif
+    unity = NULL;
+    for (int i=0; i<VK_FRAMES; i++) {
+        if (s_sc_images[i]) p_vkDestroyImage(s_dev,s_sc_images[i],NULL);
+        if (unity_mem[i]) p_vkFreeMemory(s_dev,unity_mem[i],NULL);
+        s_sc_images[i]=VK_NULL_HANDLE;
+        unity_mem[i]=VK_NULL_HANDLE;
+    }
+    if (read_map) staging_destroy(read_buf,read_mem);
+    read_map=NULL;
+}
+
+static int unity_create(void) {
+    const char *id=getenv("AC1_FRAME_ID");
+    if (!id || (s_sc_format!=VK_FORMAT_B8G8R8A8_UNORM &&
+                s_sc_format!=VK_FORMAT_B8G8R8A8_SRGB)) return 0;
+    void *address=ac_map_channel(id);
+    if (!address) return 0;
+    unity=address;
+    memset(s_sc_images,0,sizeof s_sc_images);
+    mesh_enabled=getenv("AC1_MESH") && !strcmp(getenv("AC1_MESH"),"1");
+    if (!make_staging(AC1_BYTES,&read_buf,&read_mem,&read_map)) {
+        unity_release();
+        return 0;
+    }
+    for (int i=0; i<VK_FRAMES; i++) {
+        if (!make_image(s_sc_format,AC1_WIDTH,AC1_HEIGHT,
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,VK_IMAGE_ASPECT_COLOR_BIT,
+                &s_sc_images[i],&unity_mem[i],NULL)) {
+            unity_release();
+            return 0;
+        }
+    }
+    s_sc_extent=(VkExtent2D){AC1_WIDTH,AC1_HEIGHT};
+    s_sc_count=VK_FRAMES;
+    transfer_async=!getenv("AC1_SYNC_READBACK") && !pthread_create(&transfer_thread,NULL,transfer_loop,NULL);
+    fprintf(stdout,"AC1Unity: async readback %d\n",transfer_async);
+    __atomic_store_n(&unity->state,AC1_IDLE,__ATOMIC_RELEASE);
+    fprintf(stdout,"AC1Unity: offscreen Vulkan %ux%u, bypassing window presentation\n",
+            s_sc_extent.width,s_sc_extent.height);
+    return 1;
+}
+
+static int last_scene_sent;
+static unsigned image_count, scene_count, repeat_count;
+static void unity_submit(VkCommandBuffer cb,VkImage sc,uint32_t fr) {
+    int state=__atomic_load_n(&transfer_slot,__ATOMIC_ACQUIRE) ? AC1_IDLE :
+        __atomic_load_n(&unity->state,__ATOMIC_ACQUIRE);
+    int wants_mesh=state==AC1_MESH0 || state==AC1_MESH1;
+    int requested=wants_mesh || state==AC1_WRITE0 || state==AC1_WRITE1;
+    int bank=state-(wants_mesh ? AC1_MESH0 : AC1_WRITE0);
+    int scene=wants_mesh && mesh_enabled && mesh_visible && mesh_last.count;
+    int repeat=scene && last_scene_sent==mesh_last.serial;
+    if (requested && !repeat) {
+        VkBufferImageCopy copy={0};
+        copy.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+        copy.imageSubresource.layerCount=1;
+        if (scene) {
+            img_to(cb,s_raw_img,&s_raw_layout,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            copy.imageExtent=(VkExtent3D){VRAM_W,VRAM_H,1};
+            p_vkCmdCopyImageToBuffer(cb,s_raw_img,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,read_buf,1,&copy);
+            img_to(cb,s_raw_img,&s_raw_layout,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } else {
+            img_barrier(cb,sc,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
+            copy.imageExtent=(VkExtent3D){AC1_WIDTH,AC1_HEIGHT,1};
+            p_vkCmdCopyImageToBuffer(cb,sc,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,read_buf,1,&copy);
+        }
+        VkMemoryBarrier b={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        p_vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                               0,1,&b,0,NULL,0,NULL);
+    }
+    p_vkEndCommandBuffer(cb);
+    VkSubmitInfo si={VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount=1;
+    si.pCommandBuffers=&cb;
+    VkResult result=p_vkQueueSubmit(s_queue,1,&si,s_fence[fr]);
+    if (requested && result==VK_SUCCESS) {
+        if (repeat) {
+            repeat_count++;
+            __atomic_store_n(&unity->state,AC1_REPEAT,__ATOMIC_RELEASE);
+        } else {
+            AC1Scene *dst=&unity->scene[bank];
+            dst->count=0;
+            if (scene) {
+                // Copy batch data while the GPU is finishing the texture read.
+                memcpy(dst,&mesh_last,6*sizeof(int));
+                memcpy(dst->vertex,mesh_last.vertex,dst->count*sizeof(dst->vertex[0]));
+            }
+            last_scene_sent=scene ? mesh_last.serial : 0;
+            if (scene) scene_count++; else image_count++;
+            if (transfer_async) {
+                pthread_mutex_lock(&transfer_lock);
+                transfer_bank=bank;
+                transfer_scene=scene;
+                __atomic_store_n(&transfer_slot,(int)fr+1,__ATOMIC_RELEASE);
+                pthread_cond_signal(&transfer_change);
+                pthread_mutex_unlock(&transfer_lock);
+            } else {
+                result=transfer_copy(fr,bank,scene);
+                __atomic_store_n(&unity->state,result==VK_SUCCESS ? AC1_READY : AC1_REPEAT,__ATOMIC_RELEASE);
+            }
+        }
+        if ((image_count+scene_count+repeat_count)%240==0)
+            fprintf(stdout,"AC1 transfer: images=%u scenes=%u reused=%u\n",image_count,scene_count,repeat_count);
+    }
+    psx_video_telemetry_compose(PSX_VIDEO_VULKAN,s_scale,0,0,AC1_WIDTH,AC1_HEIGHT,0,0);
+    psx_video_telemetry_present(result==VK_SUCCESS);
+    mesh_visible=0;
+    s_frame_idx++;
+}
