@@ -1,5 +1,5 @@
 {
-  "AC1Unity_Data/Managed/Assembly-CSharp.dll": "85204780ea10a8a5f59bd695d2e40bb65f0ad0f5612134050336796008d4c020",
+  "AC1Unity_Data/Managed/Assembly-CSharp.dll": "69893104afc9d9e9a8c6e00e85802e5f36d3c7e133bf01190ca90c4762990b15",
   "AC1Unity_Data/Managed/Mono.Security.dll": "b2ca387ae6478fd05978e4d33821e5fa753652d792ff87f107fc0d9025cc851e",
   "AC1Unity_Data/Managed/System.ComponentModel.Composition.dll": "95ec7289dc0ded46f0a8e0f3d1ab3973267f9d3d7aa3c502616062f867302ec9",
   "AC1Unity_Data/Managed/System.Configuration.dll": "c8259cc9dfd8610f72acff3b5d024f6221756c7a619135a019e8869f325564f2",
@@ -121,8 +121,8 @@
   "AC1Unity_Data/RuntimeInitializeOnLoads.json": "2d7de8acff27e90a097dcde544a31b48c7c1b06eb880478a03921ae9c452a17c",
   "AC1Unity_Data/ScriptingAssemblies.json": "77989aff94f89d6467703a119a3dfe275da044d80f74b5000929c78d3ec60358",
   "AC1Unity_Data/app.info": "e8539f40d4c07ae78b826dca19f2ca0c089991ae4232058744c1a6187fb7eb05",
-  "AC1Unity_Data/boot.config": "d893b982064e58068e227c8f86a552fef66a761a534778b791b19b390c2a56f4",
-  "AC1Unity_Data/globalgamemanagers": "4675078a39757e9f508d415be9d564bc655cedead1ba8590d65e2f473236ade1",
+  "AC1Unity_Data/boot.config": "6bd491b0f0f94f1d325c711982d449c2262a27e41754d12f504f5efc4374cc0d",
+  "AC1Unity_Data/globalgamemanagers": "90d8186f18c19af37389c05e230b8b6703f9296bcf762ae30490e8211be8c1f1",
   "AC1Unity_Data/globalgamemanagers.assets": "f53e9b8a8e252b50414ecfaba47316d11ff408d2304074e705d8f9783711b17c",
   "AC1Unity_Data/globalgamemanagers.assets.resS": "39dd38fcd8dd95d41d6d55fe16a448d29fe2c31d9a162c825c24c6d99a893d7a",
   "AC1Unity_Data/level0": "0ccd44fbc48f7b8f4ec76d3d47648073685bfd9ea85cf7674f3328bbe0103d81",

@@ -1,6 +1,6 @@
-# AC1Recomp-Unity · 0.3.1 Unity preview
+# AC1Recomp-Unity · 0.3.2 Unity preview
 
-[**Download the 0.3.1 Unity test packages**](https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/0.3.1)
+[**Download the 0.3.2 Unity test packages**](https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/0.3.2)
 
 This experimental build combines [AC1Recomp 0.2.18](https://github.com/NeonLightning/AC1Recomp) with the AC1Unity player.
 **Use a separate installation and profile.** The application ID, RecompLauncher identity and AppImage update feed still point to AC1Recomp. Use this repository’s Releases page for Unity test updates.
@@ -238,7 +238,12 @@ The 16:9 and 21:9 views use one projection across the screen on OpenGL and Vulka
 
 Select a game, open **Mods → Cheats**, tick the box and choose the effects you want. Start the game from the launcher. Changes take effect on the next launch.
 
-- **Target Assist** is a shared switch in **Mods → Cheats** and the in-game **Cheats** menu. It works independently of **Enable cheats**. Press R3 or click the middle mouse button to lock onto a visible enemy in range. Press again to release, or flick the right stick or move the mouse to switch targets. It supports Armored Core 1.0 and 1.1 missions, Project Phantasma missions and Arena, and Master of Arena missions, AC Test and EX Arena. In EX Arena, face your opponent before locking on. Target Assist disengages during replays. In Armored Core and Master of Arena, walls within the same room may not block the lock.
+- **Target Assist** is shared across all three games. Turn it on in **Mods → Cheats** or the in-game **Cheats** menu. It works independently of **Enable cheats** and pauses RetroAchievements for the rest of the session.
+  - Press R3 or middle-click to lock onto a visible enemy in range. The targeting frame turns light red while locked. Press again to release.
+  - Flick the right stick or mouse to switch enemies. Pull down to cancel when there is no target in that direction.
+  - Cover can interrupt line of sight for about two seconds, or about ten seconds when radar covers the target.
+  - Project Phantasma and Master of Arena keep the assist corrections for the current Arena replay in memory. Playback uses the game's replay cameras.
+  - These changes come from [AC1Recomp PR #9 by Brian Blakely](https://github.com/NeonLightning/AC1Recomp/pull/9).
 - All three games offer max credits, infinite AP, energy and ammunition, and part unlocks.
 - Armored Core also offers Human Plus, unlimited mission time and weak enemies.
 - Master of Arena has a weak opponent option for the arena.
