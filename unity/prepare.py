@@ -80,10 +80,20 @@ static void history_record_live_write(''')
         change('    p_vkResetFences(s_dev, 1, &s_fence[fr]);', '    }\n    if (unity && __atomic_load_n(&transfer_slot,__ATOMIC_ACQUIRE)==(int)fr+1) transfer_drain(fr);\n    p_vkResetFences(s_dev, 1, &s_fence[fr]);')
         change('    s_perf_cur.geo_flushes++;','    mesh_push(s_vbase,s_vcount,0,s_geo_semi);\n    s_perf_cur.geo_flushes++;')
         change('    s_perf_cur.tex_flushes++;','    mesh_push(s_tbase,s_tcount,1,s_tb_semi);\n    s_perf_cur.tex_flushes++;')
+        change('    mesh_visible=0; /* include native OSD when active */',
+               '    ac_vk_movie.pixels=NULL; /* use the composited frame for native overlays */\n    mesh_visible=0;')
+        change('    if (!present_pixels(pixels, src_w, src_h, linear, force_4_3, 0))',
+               """    if (unity && !psx_host_ui_capture_active() && !psx_host_pause_depth())
+        ac_vk_movie=(AC1Movie){pixels,src_w,src_h,ac_unity_movie_filter()};
+    if (!present_pixels(pixels, src_w, src_h, linear, force_4_3, 0))""")
+        change('        vk_renderer_present_blank();\n}\n\nint vk_renderer_present_movie',
+               '        vk_renderer_present_blank();\n    ac_vk_movie.pixels=NULL;\n}\n\nint vk_renderer_present_movie')
         change('    vk_osd_blit(cb, sc);','    mesh_finish(held.x,held.y,held.w,held.h,held.mode==1 && !held.force && !psx_host_ui_capture_active() && !psx_host_pause_depth());\n    vk_osd_blit(cb, sc);')
         change('    menu_draw(cb, img_idx);','    menu_draw(cb, img_idx);\n    if (unity) { unity_submit(cb,sc,fr); return; }')
     if src.name == 'psx_menu_provider.cpp':
         change('#include <cstdio>', '#include <cstdio>\n#include <cstdlib>\n#include <string>')
+        change('Choose how OpenGL scales original movies.',
+               'Choose how Unity scales original movies with Smooth scaling enabled.')
         change('int cb_set(void *,', (project/'Bridge/menu-display.inc').read_text()+'int cb_set(void *,')
         change('if (!rc && netplay())', 'if (rc) unity_display_change(item,v);\n        if (!rc && netplay())')
         change('g_host->request_exit(PSX_MENU_EXIT_TO_FRONTEND);', """
@@ -153,6 +163,14 @@ static void unity_resolution() {
                 unity_resolution();
                 break;
             }''')
+        live=live.replace('        live_setting(MovieFilter).value = g_video_fmv_filter;', '')
+        live=live.replace('    if (g_gl_active || g_vk_active) {',
+                          '    if (g_gl_active || (g_vk_active && ac_io)) live_setting(MovieFilter).value = g_video_fmv_filter;\n    if (g_gl_active || g_vk_active) {',1)
+        live=live.replace('            gl_renderer_set_fmv_filter(v);',
+                          '            if (g_gl_active) gl_renderer_set_fmv_filter(v);')
+        change('static int           g_video_fmv_filter = PSXRecompV4::VIDEO_FMV_FILTER_DEFAULT;',
+               """static int           g_video_fmv_filter = PSXRecompV4::VIDEO_FMV_FILTER_DEFAULT;
+extern "C" int ac_unity_movie_filter() { return g_video_aa ? g_video_fmv_filter : 0; }""")
         (out/'unity_live.inc').write_text(live)
         change('#include "ac_live_menu.inc"','#include "unity_live.inc"')
     if src.name=='gpu_vk_renderer.c':
@@ -481,7 +499,17 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
         entry='int main(int argc, char** argv) {'
         change(entry, (project/'entry.inc').read_text())
     if src.name=='gpu_gl_renderer.c':
-        change('static void gl_window_swap(void) {', '#include "gl-direct.inc"\nstatic void gl_window_swap(void) {\n    ac_gl_capture();')
+        change('void gl_renderer_present(const uint32_t *pixels,',
+               '#include "offscreen.h"\nstatic AC1Movie ac_gl_movie;\nvoid gl_renderer_present(const uint32_t *pixels,')
+        change('    } else { ac_movie_stop(); gpu_fmv_hd_reset_tracking(); }',
+               """        if (!host_osd_needs_present() && !psx_host_ui_capture_active())
+            ac_gl_movie=(AC1Movie){pixels,src_w,src_h,linear ? s_fmv_filter_cfg : 0};
+    } else { ac_movie_stop(); gpu_fmv_hd_reset_tracking(); }""")
+        change('    gl_present_swap();', '    gl_present_swap();\n    ac_gl_movie.pixels=NULL;')
+        change('static void gl_window_swap(void) {', '#include "gl-direct.inc"\nstatic void gl_window_swap(int slot) {\n    ac_gl_capture(slot);')
+        change('    gl_window_swap();', '    gl_window_swap(slot);')
+        change('if (!s_pt_on) { gl_window_swap(); return; }',
+               'if (!s_pt_on) { gl_window_swap(-1); return; }\n    ac_queue_movie(pt_current());')
     if windows:
         # The Windows CRT rename fails when the previous frame is still present.
         for old in ['std::rename(tmp.c_str(),path.c_str())','std::rename(temp.c_str(),path.c_str())',

@@ -18,6 +18,27 @@ public sealed class AC1Session : IDisposable
     // Mirrors AC1Channel in offscreen.h. Both transports share the same layout.
     const int SceneBytes = 24 + 1024*512*2 + 49152*24*4;
     const int CombatOffset = 2*Bytes + 4 + 2*SceneBytes + 8 + 128*14;
+    public int MovieFilter { get; private set; } = -1;
+    public int FrameWidth { get; private set; } = Width;
+    public int FrameHeight { get; private set; } = Height;
+
+    // Read the scene header under the same bank lock as the pixel copy.
+    void ReadFrameFormat()
+    {
+        MovieFilter=-1;
+        FrameWidth=Width;
+        FrameHeight=Height;
+        if (!sceneReady || shared==IntPtr.Zero) return;
+        var header=IntPtr.Add(shared,2*Bytes+4+bank*SceneBytes);
+        if (Marshal.ReadInt32(header)!=-1) return;
+        int width=Marshal.ReadInt32(header,12);
+        int height=Marshal.ReadInt32(header,16);
+        if (width<=0 || width>Width || height<=0 || height>Height) return;
+        FrameWidth=width;
+        FrameHeight=height;
+        MovieFilter=Math.Max(0,Math.Min(3,Marshal.ReadInt32(header,4)));
+    }
+
     public bool CombatActive {
         get {
             lock (gate) {
@@ -258,9 +279,10 @@ public sealed class AC1Session : IDisposable
     {
         lock (gate) {
             if (!ready) return false;
+            ReadFrameFormat();
             if (shared == IntPtr.Zero) fallback(pending);
             else if (!sceneReady || scene==null || !scene(shared,bank))
-                upload(IntPtr.Add(shared,bank*Bytes),Bytes);
+                upload(IntPtr.Add(shared,bank*Bytes),FrameWidth*FrameHeight*4);
             ready = false;
             return true;
         }

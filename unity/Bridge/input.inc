@@ -125,9 +125,14 @@ extern "C" unsigned char *ac_begin_frame() {
     if (!ac_io) return nullptr;
     auto &f=ac_io->frames;
     int s=__atomic_load_n(&f.state,__ATOMIC_ACQUIRE);
-    if (s==AC1_WRITE0 || s==AC1_MESH0) return f.pixels[0];
-    if (s==AC1_WRITE1 || s==AC1_MESH1) return f.pixels[1];
-    return nullptr;
+    if (s!=AC1_WRITE0 && s!=AC1_WRITE1 && s!=AC1_MESH0 && s!=AC1_MESH1) return nullptr;
+    int bank = s==AC1_WRITE1 || s==AC1_MESH1;
+    f.scene[bank].count=0;
+    return f.pixels[bank];
+}
+extern "C" void ac_gl_movie_frame(unsigned char *out, const AC1Movie *movie) {
+    auto &frames=ac_io->frames;
+    ac_copy_movie(&frames, out==frames.pixels[1], movie);
 }
 extern "C" void ac_end_frame() {
     __atomic_store_n(&ac_io->frames.state,AC1_READY,__ATOMIC_RELEASE);

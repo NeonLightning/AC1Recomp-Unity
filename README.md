@@ -80,7 +80,7 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 
 ### Vulkan
 
-**Vulkan is the recommended renderer.** Select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Vulkan supports bezel artwork, custom movies, mipmap emulation and anisotropic filtering. The scaling filter for original movies still requires OpenGL.
+**Vulkan is the recommended renderer.** Select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Vulkan supports bezel artwork, custom movies, mipmap emulation and anisotropic filtering. The Unity development build also scales original movies on both Vulkan and OpenGL.
 
 ### Camera distance
 
@@ -163,6 +163,12 @@ Enable **Video → Lock to 30 FPS** for a steady 30 FPS picture at normal game s
 Under **Video**, choose **Internal Resolution** to sharpen 3D graphics without resizing the window. Software, OpenGL and Vulkan accept 1× through 12×. The actual scale depends on GPU limits and memory. Start at 4× and try 8× if gameplay stays smooth. Restart after changing Vulkan or Software resolution. High scales can be especially slow in Software mode.
 
 Under **Video**, select **OpenGL** or **Vulkan** and turn on **Mipmap emulation** to reduce shimmering on distant surfaces. **Anisotropic filtering** helps textures stay sharp at an angle. Start with **4×** or **8×**. Use **1×** to switch it off. Original textures need mipmap emulation for this setting. HD packs also depend on your graphics driver and the selected texture filter.
+
+### Original movie scaling
+
+In the Unity development build, enable **Mods → Image Filtering**, set **Smoothing** to **Smooth** and choose **FMV filtering**. Unity uses the original decoded movie pixels with either Vulkan or OpenGL. Choose **Nearest** for hard pixel edges, **Bilinear** for a softer image, **Sharp bilinear** to smooth only the pixel boundaries, or **Bicubic** for smoother curves with more detail. Setting **Smoothing** to **Sharp** forces nearest-neighbor scaling.
+
+Use **Esc → Movies → FMV filtering** to change the filter for the current session. Replacement videos use their own playback settings. In the published 0.3.3 packages, the original movie filter is available with OpenGL.
 
 ### Custom movies
 
@@ -253,7 +259,7 @@ Press **Esc** or the controller’s **Guide** button to open the menu while play
 | **Playback** | Set fast-forward speed, button behavior and audio. Configure rewind, snapshot count and capture interval. |
 | **Audio** | Adjust volume and high-quality SPU audio. |
 | **Music** | Control the custom soundtrack, volume, normalization, shuffle, original tracks, looping, transitions and live reload. |
-| **Movies** | Skip cutscenes or enable custom movies in OpenGL and Vulkan. OpenGL also offers filtering for original movies. |
+| **Movies** | Skip cutscenes, enable replacement movies or change [original movie scaling](#original-movie-scaling) on Vulkan and OpenGL. |
 | **Cheats** | Toggle **Target Assist** directly. For other options turn on **Enable cheats**, then choose the cheats available for your game. |
 | **Disc** | Reinsert the current disc or switch discs in Master of Arena. Choose **Selected disc**, then **Insert disc and resume**. |
 

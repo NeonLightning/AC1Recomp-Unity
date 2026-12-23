@@ -1,4 +1,5 @@
 #pragma once
+#include <string.h>
 #define AC1_WIDTH 960
 #define AC1_HEIGHT 540
 #define AC1_BYTES (AC1_WIDTH * AC1_HEIGHT * 4)
@@ -16,6 +17,27 @@ typedef struct {
     int state;
     AC1Scene scene[2];
 } AC1Frames;
+// A negative scene count identifies a packed BGRA movie in the pixel bank.
+// The same bank handoff protects its dimensions and filter from frame skew.
+#define AC1_MOVIE_FRAME (-1)
+typedef struct {
+    const void *pixels;
+    int width, height, filter;
+} AC1Movie;
+
+static inline int ac_movie_valid(const AC1Movie *movie) {
+    return movie->pixels && movie->width > 0 && movie->width <= AC1_WIDTH &&
+           movie->height > 0 && movie->height <= AC1_HEIGHT;
+}
+
+static inline void ac_copy_movie(AC1Frames *frames, int bank, const AC1Movie *movie) {
+    AC1Scene *header = &frames->scene[bank];
+    header->count = AC1_MOVIE_FRAME;
+    header->w = movie->width;
+    header->h = movie->height;
+    header->x = movie->filter;
+    memcpy(frames->pixels[bank], movie->pixels, movie->width * movie->height * 4);
+}
 #define AC1_QUEUE_SIZE 128
 static inline int ac_relative_pointer(const unsigned char *packet) {
     return (packet[9] & 0x80) != 0;

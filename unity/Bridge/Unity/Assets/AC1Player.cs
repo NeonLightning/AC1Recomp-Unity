@@ -18,6 +18,7 @@ public sealed class AC1Player : MonoBehaviour
         KeyCode.Alpha8, KeyCode.Alpha9, KeyCode.Minus, KeyCode.Equals
     };
     Texture2D screen, previous;
+    int movieFilter=-1;
     bool blendReady, blendLogged, mouseCaptured;
     double lastFrameTime, frameInterval;
     bool BlendFrames => display.Interpolate && !menu.Visible && (geometry==null || !geometry.Visible);
@@ -50,8 +51,14 @@ public sealed class AC1Player : MonoBehaviour
     void OnEnable()
     {
         screen = new Texture2D(AC1Session.Width, AC1Session.Height, TextureFormat.BGRA32, false);
-        upload = screen.LoadRawTextureData;
-        fallback = screen.LoadRawTextureData;
+        upload = (pixels,bytes) => {
+            SetFrameFormat();
+            screen.LoadRawTextureData(pixels,bytes);
+        };
+        fallback = pixels => {
+            SetFrameFormat();
+            screen.LoadRawTextureData(pixels);
+        };
         screen.wrapMode = TextureWrapMode.Clamp;
         present = new Material(Resources.Load<Shader>("AC1Present"));
         present.SetTexture("_Game", screen);
@@ -72,6 +79,32 @@ public sealed class AC1Player : MonoBehaviour
         }
         session = new AC1Session(path);
     }
+
+    void SetFrameFormat()
+    {
+        int mode=session.MovieFilter;
+        int width=session.FrameWidth, height=session.FrameHeight;
+        if (mode==movieFilter && width==screen.width && height==screen.height) return;
+        // Never blend the last gameplay frame into a movie or across a mode change.
+        lastFrameTime=0;
+        blendReady=false;
+        if (previous) {
+            Destroy(previous);
+            previous=null;
+        }
+        if (width!=screen.width || height!=screen.height)
+            screen.Reinitialize(width,height);
+        movieFilter=mode;
+        if (mode>=0) {
+            present.EnableKeyword("AC1_MOVIE");
+            present.SetFloat("_MovieFilter",mode);
+            Debug.Log($"AC1 Unity FMV {width}x{height} filter={mode}");
+        } else present.DisableKeyword("AC1_MOVIE");
+        screen.filterMode=Sampling;
+    }
+
+    FilterMode Sampling => (movieFilter>=0 ? movieFilter!=0 : display.Smooth)
+        ? FilterMode.Bilinear : FilterMode.Point;
 
     void Update()
     {
@@ -97,7 +130,7 @@ public sealed class AC1Player : MonoBehaviour
             PlayerPrefs.SetInt("AC1EdgeFilter", filter ? 1 : 0);
         }
         display.Refresh();
-        screen.filterMode=display.Smooth ? FilterMode.Bilinear : FilterMode.Point;
+        screen.filterMode=Sampling;
         if (previous) previous.filterMode=screen.filterMode;
         if (!BlendFrames) blendReady=false;
         if (Screen.width!=lastWidth || Screen.height!=lastHeight || Screen.fullScreenMode!=lastMode) {
@@ -145,6 +178,7 @@ public sealed class AC1Player : MonoBehaviour
         if (session.Take(upload,fallback,receive)) {
             if (logged != session.Transport) { logged = session.Transport; Debug.Log("AC1 frame transport: " + logged); }
             bool mesh=geometry!=null && geometry.Visible;
+            if (mesh && movieFilter>=0) SetFrameFormat();
             if (!hasFrame) {
                 if (!mesh && !HasContent()) return;
                 hasFrame=true;
@@ -155,7 +189,7 @@ public sealed class AC1Player : MonoBehaviour
                 double interval=now-lastFrameTime;
                 if (BlendFrames && lastFrameTime>0 && interval>=.006 && interval<=.05) {
                     if (!previous) {
-                        previous=new Texture2D(AC1Session.Width,AC1Session.Height,TextureFormat.BGRA32,false);
+                        previous=new Texture2D(screen.width,screen.height,TextureFormat.BGRA32,false);
                         previous.wrapMode=TextureWrapMode.Clamp;
                         previous.filterMode=screen.filterMode;
                         previous.Apply(false,true);

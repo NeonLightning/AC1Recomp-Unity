@@ -60,6 +60,9 @@ static int unity_create(void) {
     return 1;
 }
 
+// Only populated for the duration of a 24-bit original movie present.
+static AC1Movie ac_vk_movie;
+extern int ac_unity_movie_filter(void);
 static int last_scene_sent;
 static unsigned image_count, scene_count, repeat_count;
 static void unity_submit(VkCommandBuffer cb,VkImage sc,uint32_t fr) {
@@ -68,9 +71,10 @@ static void unity_submit(VkCommandBuffer cb,VkImage sc,uint32_t fr) {
     int wants_mesh=state==AC1_MESH0 || state==AC1_MESH1;
     int requested=wants_mesh || state==AC1_WRITE0 || state==AC1_WRITE1;
     int bank=state-(wants_mesh ? AC1_MESH0 : AC1_WRITE0);
-    int scene=wants_mesh && mesh_enabled && mesh_visible && mesh_last.count;
+    int movie=ac_movie_valid(&ac_vk_movie);
+    int scene=!movie && wants_mesh && mesh_enabled && mesh_visible && mesh_last.count;
     int repeat=scene && last_scene_sent==mesh_last.serial;
-    if (requested && !repeat) {
+    if (requested && !repeat && !movie) {
         VkBufferImageCopy copy={0};
         copy.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
         copy.imageSubresource.layerCount=1;
@@ -98,7 +102,11 @@ static void unity_submit(VkCommandBuffer cb,VkImage sc,uint32_t fr) {
     si.pCommandBuffers=&cb;
     VkResult result=p_vkQueueSubmit(s_queue,1,&si,s_fence[fr]);
     if (requested && result==VK_SUCCESS) {
-        if (repeat) {
+        if (movie) {
+            ac_copy_movie(unity,bank,&ac_vk_movie);
+            last_scene_sent=0;
+            __atomic_store_n(&unity->state,AC1_READY,__ATOMIC_RELEASE);
+        } else if (repeat) {
             repeat_count++;
             __atomic_store_n(&unity->state,AC1_REPEAT,__ATOMIC_RELEASE);
         } else {

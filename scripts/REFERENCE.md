@@ -45,6 +45,8 @@ RecompLauncher writes the shared `settings.toml`. The following values apply to 
 
 Mouse action IDs are 0 Disabled, 1 Move forward, 2 Move backward, 3 Turn left, 4 Turn right, 5 Change weapon, 6 Boost, 7 Fire, 8 Energy blade, 9 Strafe left, 10 Look up, 11 Strafe right, 12 Look down and 13 Target Assist. Target Assist must be enabled separately. Mouse mode is optional and the pointer is available outside single-player combat.
 
+For [original movies](../README.md#original-movie-scaling), the Unity development build reads the resolved Image Filtering settings for each frame. In the enabled `image-filtering` feature in `mods/state.toml`, set `smoothing = "smooth"` and choose `fmv_filtering` from `nearest`, `bilinear`, `sharp` or `bicubic`. The in-game Movies menu overrides the mode for the session. The Unity player log reports the decoded dimensions and filter number (0–3 in that order). Verify the active backend in `logs/unity-game.log` and look for `AC1 Unity FMV` in `logs/unity-player.log`.
+
 Use the launcher’s shared mod controls for PGXP Precision, Image Filtering, Enhanced Audio and Rewind. They read and write `mods/state.toml`. The launcher migrates older enabled preferences and removes deprecated conflicting keys on save. Fast boot and HLE BIOS choices use the top-level `settings_format = 2`. The 30 FPS cap temporarily suppresses Unity's frame blending without clearing the interpolation preference.
 
 ---
