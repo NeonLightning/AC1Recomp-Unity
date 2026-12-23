@@ -4,7 +4,7 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="AC1Recomp listing on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-This experimental Unity preview combines AC1Recomp with the AC1Unity player on Linux and Windows. The [AC1Recomp project](https://github.com/NeonLightning/AC1Recomp) shares the application ID, RecompLauncher listing and AppImage update feed with this preview. Use a separate installation and profile and download Unity updates from this repository.
+This Unity preview combines AC1Recomp with the AC1Unity player on Linux and Windows. The [AC1Recomp project](https://github.com/NeonLightning/AC1Recomp) shares the application ID, RecompLauncher listing and AppImage update feed with this preview. Use a separate installation and profile and download Unity updates from this repository.
 
 ## What’s new in 0.3.3
 
@@ -78,11 +78,11 @@ Choose your gameplay controller under **Controls → Scheme → Control device**
 
 Find your saves under **System → Memory card folder**. Back up that folder before updating. If you use RecompLauncher, back up `recompdata/saves/`.
 
-### Vulkan (experimental)
+### Vulkan
 
-For **Armored Core**, select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Disable bezel artwork first because that mod switches the renderer to OpenGL. Vulkan supports custom movies, mipmap emulation and anisotropic filtering. The scaling filter for original movies still requires OpenGL. OpenGL remains the default.
+**Vulkan is the recommended renderer.** Select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Disable bezel artwork first because that mod switches the renderer to OpenGL. Vulkan supports custom movies, mipmap emulation and anisotropic filtering. The scaling filter for original movies still requires OpenGL.
 
-### Camera distance (experimental)
+### Camera distance
 
 For **Armored Core US 1.0 and 1.1**, choose **Video → Display → Camera distance** in the launcher. Scroll below **Aspect ratio** to find it. The original chase camera is **100%**. Try **150%** for a wider view of your surroundings.
 
@@ -103,7 +103,7 @@ Use the three mouse button dropdowns in **Controls → Scheme** to assign any of
 
 Mouse aiming and remapping were tested in AC1 combat on Linux OpenGL, Linux Vulkan and Windows under Wine. The other four US discs were boot-tested with mouse mode enabled. Combat across Project Phantasma and Master of Arena and native Windows gameplay still need testing.
 
-### Proportional sticks (experimental)
+### Proportional sticks
 
 In **Controls → Scheme**, select a controller and enable **Dual analog buttons**, then **Proportional sticks**. In single-player missions and AC Test, push the left stick partway to walk or strafe more slowly. Use the right stick for finer turns and vertical aim. Full travel keeps the AC’s normal speed limits.
 
@@ -164,7 +164,7 @@ Under **Video**, choose **Internal Resolution** to sharpen 3D graphics without r
 
 Under **Video**, select **OpenGL** or **Vulkan** and turn on **Mipmap emulation** to reduce shimmering on distant surfaces. **Anisotropic filtering** helps textures stay sharp at an angle. Start with **4×** or **8×**. Use **1×** to switch it off. Original textures need mipmap emulation for this setting. HD packs also depend on your graphics driver and the selected texture filter.
 
-### Custom movies (experimental)
+### Custom movies
 
 1. Make sure the `ffmpeg` command is available on your system. Choose **OpenGL** or **Vulkan**, turn off **Skip FMVs** in **System**, then enable **Mods → Custom FMVs → Load replacement FMVs**. This is the same switch as **Video → Custom movies**.
 2. Launch the game and watch the start of the movie you want to replace. Check `movies.log` in the game's `replacement/fmv` folder under `mods/` next to the launcher. It lists possible filenames as movies play.

@@ -198,7 +198,7 @@ This uses `git clean -fdx`. Git keeps the repository metadata, tracked files
 and their edits, staged files and nested Git repositories. Other worktrees
 are unaffected.
 
-Release builders need Vulkan C headers and `glslc` on PATH. Set `VULKAN_SDK` if the headers are outside the system or MinGW prefix. Setup packages include the headers and compiled shaders so players can build the Vulkan renderer offline. Playing with Vulkan requires a compatible graphics driver.
+Release builders need Vulkan C headers and `glslc` on PATH. Set `VULKAN_SDK` if the headers are outside the system or MinGW prefix. Setup packages include the headers and compiled shaders so players can build the Vulkan renderer offline. Vulkan is the recommended renderer and requires a compatible graphics driver.
 
 For the Linux first-run setup image run `scripts/build_appimage.sh`.
 
@@ -283,7 +283,7 @@ Source builds store mod selections in `build/linux/mods/state.toml` or `build/wi
 
 ## Testing the cheats mod
 
-Cheats are experimental. The standalone launcher passes the selected game's flags to its single-player process. The runtime checks the title and mounted US disc serial and skips achievement sign-in when a cheat is active. A checked master switch with no effects selected leaves achievements available.
+The standalone launcher passes the selected game's flags to its single-player process. The runtime checks the title and mounted US disc serial and skips achievement sign-in when a cheat is active. A checked master switch with no effects selected leaves achievements available.
 
 Run the isolated logic tests from the project root.
 
