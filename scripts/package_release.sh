@@ -86,6 +86,12 @@ Armored Core Recomp ${VERSION} (${TAG})
 3. Reopen the same launcher and choose PLAY (triangle). The launcher
    starts the local game in runtime/build-release/. Keep the disc available.
 
+Original movies on Vulkan and OpenGL
+Enable Mods > Image Filtering and set Smoothing to Smooth. Choose Nearest,
+Bilinear, Sharp bilinear or Bicubic under FMV filtering. During play use
+Esc > Movies > FMV filtering to change the filter for this session.
+Smoothing set to Sharp forces nearest-neighbor scaling.
+
 OpenBIOS is included. Game code is generated locally. Keep runtime/ beside
 the launcher. Back up runtime/saves/ and runtime/link/ before updating.
 Extract updates separately. See runtime/README.md for more details.

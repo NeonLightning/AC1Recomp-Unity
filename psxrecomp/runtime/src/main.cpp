@@ -17982,8 +17982,8 @@ namespace {
     std::string g_rui_config_ini_path;
     static const char* const kPsxRendererLabels[] = {
         "Software",
-        "OpenGL (Recommended)",
-        "Vulkan",
+        "OpenGL",
+        "Vulkan (Recommended)",
     };
     static const char* const kPsxHostShortcutLabels[] = {
         "Rewind",

@@ -38,7 +38,7 @@
   "Bridge/Unity/ProjectSettings/PackageManagerSettings.asset": "f435b99bb893097e3d58eba4844be02c8ceb4e6c24bd7fc75464a0806ad8c618",
   "Bridge/Unity/ProjectSettings/Physics2DSettings.asset": "9b78fdd0bac0f486c052ca65ddc0e5022d322b12874931a49456d407c5bbfc00",
   "Bridge/Unity/ProjectSettings/PresetManager.asset": "29c125923fe6e29f90190d4fce1c82d660e7051546e2c9d02908d18c9cf2436c",
-  "Bridge/Unity/ProjectSettings/ProjectSettings.asset": "8eecdfd9a39989821a3dc295d84c24dfb9dcaeaf5c4774c54d976caae4db35dc",
+  "Bridge/Unity/ProjectSettings/ProjectSettings.asset": "6611f803bffd172dd7c2847f442837ae855f0f35956a0e62d442c336449aae29",
   "Bridge/Unity/ProjectSettings/ProjectVersion.txt": "b69d970773b64cd47f5e15302a3f56bd4b4d6f27596e63242c41666cd9df9dec",
   "Bridge/Unity/ProjectSettings/QualitySettings.asset": "bbc1846ac2fa9fdaa62fb1d1425c30ae0a30a98972eb158e8f0bcd9f862f70c4",
   "Bridge/Unity/ProjectSettings/SceneTemplateSettings.json": "bb9098b3bfcde78d93e264b96f7b77b5430e64e8c57a7aad7f5a5d9c3945e16a",
@@ -65,11 +65,11 @@
   "entry.inc": "7dbc5b2742f9c502d4cfd9b1ee2fe0ea7736d30bee1fc016472b30af0ad46a20",
   "hd.h": "ce1963b5fdcd543e7c226c6d44df052f6bd3cca5523973d682914ae4c9e083fe",
   "index.py": "49f59acc25c973c7c5c1be807f01be8b7fda3c03006df2000357f39f4342a29a",
-  "player.json": "c31474756ccab96c067d3e99302bb9a1ac99258d50a75987c4a9cfb7e6563789",
+  "player.json": "6b60720cee8a88a5ce4c74b7716ce93a930eae20b17f25035220ed241bba9f5c",
   "prepare.py": "f1bb82ad432f43d73854a6c69c709eccac4c3ee3400b58d5454c43836a524959",
   "scripts/build-player.sh": "7e7d2f9a987382edd847615d8a3217a496789b640401cbadc77eee124502225f",
   "scripts/build-windows-player.sh": "ee6e3ad1907d9f88c05aa94fb9ff0cc509b2c46c785d5f865bb188fa8df24f46",
   "shader.py": "f7a2ba7f6c93456878122bcde247f2e35e4b7bf91f6f1227fade8337a62feaa7",
   "stage.py": "828d4533d13efe4451cc4e580c772d6049f15d74d24ebd4075a222efe3f3dce6",
-  "windows-player.json": "db72d251925d92c120b87b33e00ad9b6fbe6361e700fec683f78dd73b2e83a1b"
+  "windows-player.json": "2f005e1548eab47dcb61f718b533782cb6668c468ae699635bff9975699f01a8"
 }

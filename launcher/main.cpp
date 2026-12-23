@@ -1058,9 +1058,9 @@ static void panel_display(int selected) {
         wins[i] = win[i];
     }
     combo_row("Window size", &c.window, wins, 5, "Size of the game window when it is not fullscreen.");
-    static const char* const kRend[] = {"Software", "OpenGL (Recommended)", "Vulkan"};
+    static const char* const kRend[] = {"Software", "OpenGL", "Vulkan (Recommended)"};
     combo_row("Renderer", &c.renderer, kRend, 3,
-              "Graphics backend. OpenGL is recommended; Vulkan and Software are alternatives.");
+              "Vulkan is recommended. OpenGL and Software are also available.");
     if (auto* feature = find_feature("internal-resolution")) {
         mod_controls(*feature, true);
     } else {
@@ -1082,7 +1082,7 @@ static void panel_display(int selected) {
     if (selected == 0) {
         static const char* const distances[] = {"100% (Original)", "125%", "150%", "175%", "200%"};
         combo_row("Camera distance", &c.camera_step, distances, 5,
-                  "Experimental single-player chase camera. Try a different distance in Esc > Display during a mission.");
+                  "Single-player chase camera. Try a different distance in Esc > Display during a mission.");
     }
     if (auto* feature = find_feature("image-filtering")) {
         mod_controls(*feature, true);
@@ -1250,7 +1250,7 @@ static void panel_device() {
               "Maps the right stick to buttons so two-stick control works with a digital pad.");
     if (c.dual)
         check_row("Proportional sticks", &c.native_analog,
-                  "Experimental single-player controls. Stick travel adjusts walking, turning and vertical aim. Boost and menus keep their original behavior.");
+                  "Single-player controls. Stick travel adjusts walking, turning and vertical aim. Boost and menus keep their original behavior.");
     if (c.dual)
         check_row("Duplicate face on shoulders", &c.dual_dup,
                   "Also presses L1 = Triangle, R1 = Cross, L2 = Circle, R2 = Square while dual analog is on.");

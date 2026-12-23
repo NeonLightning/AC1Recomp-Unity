@@ -105,7 +105,7 @@ static std::string selected_device() {
 static void panel(int selected) {
     heading("VS", "LINK CABLE");
     if (selected != 0 && !session.process) {
-        note("Select Armored Core to use the experimental link.");
+        note("Select Armored Core to use Link VS.");
         return;
     }
     static bool seeded = false;

@@ -6,26 +6,25 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 This Unity preview combines AC1Recomp with the AC1Unity player on Linux and Windows. The [AC1Recomp project](https://github.com/NeonLightning/AC1Recomp) shares the application ID, RecompLauncher listing and AppImage update feed with this preview. Use a separate installation and profile and download Unity updates from this repository.
 
-## What’s new in 0.3.3
+## What’s new in 0.3.4
 
-- Mouse aiming controls turn and pitch during combat. Left-click fires, right-click changes weapon and middle-click toggles Target Assist when enabled. All three buttons are remappable.
-- Graphics and mod preferences are synchronized, including PGXP, texture filtering, Enhanced Audio and Rewind.
-- Unity frame interpolation works with both OpenGL and Vulkan. Fast boot and HLE BIOS preferences migrate from older profiles.
-- The launcher follows the system light or dark theme, with a session theme toggle carried over from AC1Recomp.
+- Unity now scales original cutscenes from their decoded pixels on **Vulkan and OpenGL**. Choose Nearest, Bilinear, Sharp bilinear or Bicubic.
+- Change the filter during play in **Esc → Movies → FMV filtering**. Set **Smoothing** to **Smooth** to use the filter you choose.
+- See [Original movie scaling](#original-movie-scaling) for launcher settings and examples of when to use each filter.
 
-## Download AC1Recomp-Unity 0.3.3
+## Download AC1Recomp-Unity 0.3.4
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. All three packages include the offline compiler, Python, CMake, Ninja and development headers. The Unity Editor and system development tools are unnecessary for play.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/armored-core-recomp-0.3.3-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/AC1Recomp-0.3.3-x86_64.AppImage) | Allow the file to run as a program, then open it. |
-| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/armored-core-recomp-0.3.3-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/armored-core-recomp-0.3.4-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/AC1Recomp-0.3.4-x86_64.AppImage) | Allow the file to run as a program, then open it. |
+| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/armored-core-recomp-0.3.4-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
 
 Use the ZIP or tarball with RecompLauncher. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. Preserve hard links when extracting the Linux tarball to save disk space.
 
-[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/SHA256SUMS)
+[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/SHA256SUMS)
 
 **AppImage updates** — The shared feed currently serves AC1Recomp releases. Download Unity preview updates from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases). Normal startup works offline.
 
@@ -80,7 +79,7 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 
 ### Vulkan
 
-**Vulkan is the recommended renderer.** Select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Vulkan supports bezel artwork, custom movies, mipmap emulation and anisotropic filtering. The Unity development build also scales original movies on both Vulkan and OpenGL.
+**Vulkan is the recommended renderer.** Select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Vulkan supports bezel artwork, custom movies, mipmap emulation and anisotropic filtering. Unity scales [original movies](#original-movie-scaling) on both Vulkan and OpenGL.
 
 ### Camera distance
 
@@ -166,9 +165,16 @@ Under **Video**, select **OpenGL** or **Vulkan** and turn on **Mipmap emulation*
 
 ### Original movie scaling
 
-In the Unity development build, enable **Mods → Image Filtering**, set **Smoothing** to **Smooth** and choose **FMV filtering**. Unity uses the original decoded movie pixels with either Vulkan or OpenGL. Choose **Nearest** for hard pixel edges, **Bilinear** for a softer image, **Sharp bilinear** to smooth only the pixel boundaries, or **Bicubic** for smoother curves with more detail. Setting **Smoothing** to **Sharp** forces nearest-neighbor scaling.
+Enable **Mods → Image Filtering**, set **Smoothing** to **Smooth**, then choose **FMV filtering**. These settings apply to original disc movies across all three games on Vulkan and OpenGL.
 
-Use **Esc → Movies → FMV filtering** to change the filter for the current session. Replacement videos use their own playback settings. In the published 0.3.3 packages, the original movie filter is available with OpenGL.
+| Filter | What you’ll see |
+| --- | --- |
+| Nearest | Hard pixel edges, like the original low-resolution picture |
+| Bilinear | A softer picture with smoother transitions |
+| Sharp bilinear | Crisp pixel interiors with smoothing along the edges |
+| Bicubic | Smoother curves with more detail than bilinear |
+
+Use **Esc → Movies → FMV filtering** to change the filter for the current session. The in-game menu calls Sharp bilinear **Sharp**. The separate **Smoothing → Sharp** setting forces nearest-neighbor scaling. Replacement videos use their own playback settings.
 
 ### Custom movies
 
