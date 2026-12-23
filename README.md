@@ -6,27 +6,27 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 This Unity preview combines AC1Recomp with the AC1Unity player on Linux and Windows. The [AC1Recomp project](https://github.com/NeonLightning/AC1Recomp) shares the application ID, RecompLauncher listing and AppImage update feed with this preview. Use a separate installation and profile and download Unity updates from this repository.
 
-## What’s new in 0.3.4
+## What’s new in 0.3.5
 
-- Unity now scales original cutscenes from their decoded pixels on **Vulkan and OpenGL**. Choose Nearest, Bilinear, Sharp bilinear or Bicubic.
-- Change the filter during play in **Esc → Movies → FMV filtering**. Set **Smoothing** to **Smooth** to use the filter you choose.
-- See [Original movie scaling](#original-movie-scaling) for launcher settings and examples of when to use each filter.
+- **WASD** now moves and strafes. Use the arrows to turn and aim, Space to boost, Left Shift to fire, Q to switch weapons and E for the blade.
+- **Keyboard** and **Keyboard + Mouse** save separate layouts. Use the [keyboard wizard](#keyboard-layouts) in the main launcher or any game launcher to map and review your keys.
+- Controllers use the active keyboard layout as their fallback. Duplicating face buttons on controller shoulders leaves keyboard strafing and pitch intact.
 
-## Download AC1Recomp-Unity 0.3.4
+## Download AC1Recomp-Unity 0.3.5
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. All three packages include the offline compiler, Python, CMake, Ninja and development headers. The Unity Editor and system development tools are unnecessary for play.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/armored-core-recomp-0.3.4-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/AC1Recomp-0.3.4-x86_64.AppImage) | Allow the file to run as a program, then open it. |
-| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/armored-core-recomp-0.3.4-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/armored-core-recomp-0.3.5-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/AC1Recomp-0.3.5-x86_64.AppImage) | Allow the file to run as a program, then open it. |
+| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/armored-core-recomp-0.3.5-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
 
 Use the ZIP or tarball with RecompLauncher. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. Preserve hard links when extracting the Linux tarball to save disk space.
 
 **Windows and Wine** — Keep the install and data folders close to the drive root. If setup reports `Filename longer than 260 characters`, shorten the path to the build cache by using a shorter data folder, then run setup again. For example, use `C:\AC1` for the installation and `C:\ACData` for a separate RecompLauncher data folder.
 
-[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/SHA256SUMS)
+[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/SHA256SUMS)
 
 **AppImage updates** — The shared feed currently serves AC1Recomp releases. Download Unity preview updates from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases). Normal startup works offline.
 
@@ -89,9 +89,32 @@ For **Armored Core US 1.0 and 1.1**, choose **Video → Display → Camera dista
 
 In a single-player mission or AC Test, open **Esc → Display → Camera distance** and resume to see the change. In-game changes last for the session. The launcher sets the default for your next launch.
 
+### Keyboard layouts
+
+In the main launcher or any individual game launcher, open **Controls → Keyboard** or **Controls → Keyboard + Mouse**. Choose **Use keyboard layout** or **Use keyboard + mouse** to activate that layout. Each tab remembers its keys. The **Controller** tab shows the active fallback keys. Changing controllers keeps those keys.
+
+| Action | Default key |
+| --- | --- |
+| Forward / backward | W / S |
+| Strafe left / right | A / D |
+| Turn left / right | Left / Right arrows |
+| Look up / down | Up / Down arrows |
+| Boost / jump | Space |
+| Fire | Left Shift |
+| Change weapon | Q |
+| Energy blade | E |
+| Target Assist when enabled / L3 | T / V |
+| Start / Select | Enter / Right Shift |
+
+These actions assume the default in-game pad assignments. Use the arrow keys for horizontal navigation in game menus.
+
+Choose **Keyboard wizard** to map the 16 main controls in order. Press a key to assign it, Tab to skip, Backspace to go back or Delete to clear. Occupied keys swap. Review the result and press Enter to apply and activate the layout. Esc discards the draft. You can also edit one key at a time or expand **Stick directions** to assign optional analog inputs.
+
+**Reset this layout** restores only the current tab, including mouse buttons and sensitivity on **Keyboard + Mouse**. Use **Save settings** in a game launcher or **Sync settings to games** in the main launcher.
+
 ### Mouse aiming
 
-In **Controls → Scheme**, enable **Mouse aiming** and adjust **Mouse aim sensitivity**. The mouse controls turn and pitch continuously during single-player combat. It releases the pointer in title screens, replays, the pause menu and when the window loses focus.
+In **Controls → Keyboard + Mouse**, select **Use keyboard + mouse** and adjust **Mouse aim sensitivity**. The **Mouse aiming** switch under **Scheme** selects the same layout. The mouse controls turn and pitch continuously during single-player combat. It releases the pointer in title screens, replays, the pause menu and when the window loses focus.
 
 | Mouse input | Default action |
 | --- | --- |
@@ -100,7 +123,7 @@ In **Controls → Scheme**, enable **Mouse aiming** and adjust **Mouse aim sensi
 | Right button | Change weapon |
 | Middle button | Target Assist lock/unlock (when enabled) |
 
-Use the three mouse button dropdowns in **Controls → Scheme** to assign any of the game’s twelve pad actions, Target Assist or Disabled. Mouse buttons follow the game's own button assignments. Keyboard and controller bindings remain available. With **Dual analog buttons → Proportional sticks** enabled, supported missions scale the turning and pitch speed with mouse movement. Target Assist takes over while locked, and moving the mouse can switch targets. Target Assist remains optional. Enabling it pauses RetroAchievements for the entire session.
+Use the three mouse button dropdowns in **Controls → Keyboard + Mouse** to assign any of the game’s twelve pad actions, Target Assist or Disabled. Mouse buttons follow the game's own button assignments. Keyboard and controller bindings remain available. With **Dual analog buttons → Proportional sticks** enabled, supported missions scale the turning and pitch speed with mouse movement. Target Assist takes over while locked, and moving the mouse can switch targets. Target Assist remains optional. Enabling it pauses RetroAchievements for the entire session.
 
 Mouse aiming and remapping were tested in AC1 combat on Linux OpenGL, Linux Vulkan and Windows under Wine. The other four US discs were boot-tested with mouse mode enabled. Combat across Project Phantasma and Master of Arena and native Windows gameplay still need testing.
 

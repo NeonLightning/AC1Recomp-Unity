@@ -2,6 +2,7 @@
 // shared by every game, then starts that game's own executable.
 
 #include <SDL3/SDL.h>
+#include "../psxrecomp/runtime/include/ac_keyboard_defaults.h"
 #if defined(__linux__) || defined(_WIN32)
 #include "../psxrecomp/runtime/include/link_pad.hpp"
 #endif
@@ -133,10 +134,10 @@ static ModFeature* find_feature(const char* id);
 struct KeyDef {
     const char* key;
     const char* label;
-    SDL_Scancode def;
+    SDL_Scancode legacy;
 };
 
-// Same keys and defaults as the runtime's keybinds.ini (player 1).
+// Original launcher defaults are only used to recognize unmigrated profiles.
 static const KeyDef kKeys[] = {
     {"up", "D-pad Up", SDL_SCANCODE_UP},
     {"down", "D-pad Down", SDL_SCANCODE_DOWN},
@@ -164,6 +165,11 @@ static const KeyDef kKeys[] = {
     {"rs_right", "Right stick Right", SDL_SCANCODE_UNKNOWN},
 };
 static const int kKeyCount = (int)(sizeof(kKeys) / sizeof(kKeys[0]));
+
+#define AC_KEY_CODE(name, key) SDL_SCANCODE_##key,
+static constexpr SDL_Scancode kDefaultKeys[] = { AC_KEYBOARD_DEFAULTS(AC_KEY_CODE) };
+#undef AC_KEY_CODE
+static_assert(sizeof(kDefaultKeys)/sizeof(*kDefaultKeys) == kKeyCount);
 
 struct HotDef {
     const char* key;  // config.ini [KeyMap] name
@@ -207,7 +213,10 @@ static fs::path g_exe_dir;
 static fs::path g_root;
 static CommonSettings g_common;
 static GameState g_state[3];
-static SDL_Scancode g_binds[24];
+// Indexed by mouse_aim, independent of which physical pad is selected.
+using KeyLayout = std::array<SDL_Scancode, kKeyCount>;
+static KeyLayout g_binds[2];
+static int g_capture_layout = 0;
 static std::string g_hot[16];
 
 struct PadInfo {
@@ -433,8 +442,17 @@ static std::vector<std::string> read_roster(int g) {
 
 static void set_buf(char* dst, const std::string& s) { std::snprintf(dst, kPathCap, "%s", s.c_str()); }
 
-static void reset_binds() {
-    for (int i = 0; i < kKeyCount; ++i) g_binds[i] = kKeys[i].def;
+static void reset_binds(int layout) {
+    std::copy_n(kDefaultKeys, kKeyCount, g_binds[layout].begin());
+}
+
+static void bind_key(KeyLayout& keys, int index, SDL_Scancode key) {
+    // Swap occupied keys so a movement key never silently triggers two actions.
+    if (key != SDL_SCANCODE_UNKNOWN && key != keys[index]) {
+        for (int i = 0; i < kKeyCount; ++i)
+            if (keys[i] == key) keys[i] = keys[index];
+    }
+    keys[index] = key;
 }
 static void reset_hotkeys() {
     for (int i = 0; i < kHotCount; ++i) {
@@ -498,8 +516,60 @@ static void enter_menu_panel(bool down) {
     }
 }
 
+// Keep the order and wording identical in the wizard and the two tabs.
+struct KeyAction { int index; const char* label; };
+static constexpr KeyAction kActions[] = {
+    {0, "Forward (Up)"}, {1, "Backward (Down)"}, {8, "Strafe left (L1)"}, {10, "Strafe right (R1)"},
+    {2, "Turn left (Left)"}, {3, "Turn right (Right)"}, {9, "Look up (L2)"}, {11, "Look down (R2)"},
+    {6, "Boost (Cross)"}, {7, "Fire (Square)"}, {4, "Weapon (Triangle)"}, {5, "Blade (Circle)"},
+    {13, "Target Assist (R3)"}, {12, "L3"}, {14, "Start"}, {15, "Select"}
+};
+static constexpr int kActionCount = int(std::size(kActions));
+
+// The Unity player forwards these keyboard scancodes to the native runtime.
+static bool playable_key(SDL_Scancode code) {
+    return (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_0) ||
+           (code >= SDL_SCANCODE_F1 && code <= SDL_SCANCODE_F12) ||
+           (code >= SDL_SCANCODE_RIGHT && code <= SDL_SCANCODE_UP) ||
+           code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_TAB ||
+           code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_MINUS ||
+           code == SDL_SCANCODE_EQUALS || code == SDL_SCANCODE_LSHIFT ||
+           code == SDL_SCANCODE_RSHIFT || code == SDL_SCANCODE_LCTRL ||
+           code == SDL_SCANCODE_RCTRL || code == SDL_SCANCODE_LALT;
+}
+
+struct KeyWizard {
+    bool open = false, cancel = false, apply = false, unsupported = false;
+    int step = 0;
+    // Undo must also restore the other side of any key swap.
+    KeyLayout history[kActionCount + 1]{};
+
+    void back() {
+        if (step) --step;
+        unsupported = false;
+    }
+    void next(SDL_Scancode key, bool skip = false) {
+        if (step == kActionCount) return;
+        history[step + 1] = history[step];
+        if (!skip) bind_key(history[step + 1], kActions[step].index, key);
+        ++step;
+        unsupported = false;
+    }
+    void press(SDL_Scancode key) {
+        if (key == SDL_SCANCODE_ESCAPE) cancel = true;
+        else if (key == SDL_SCANCODE_BACKSPACE) back();
+        else if (step == kActionCount) apply |= key == SDL_SCANCODE_RETURN;
+        else if (key == SDL_SCANCODE_TAB) next(SDL_SCANCODE_UNKNOWN, true);
+        else if (key == SDL_SCANCODE_DELETE) next(SDL_SCANCODE_UNKNOWN);
+        else if (playable_key(key)) next(key);
+        else unsupported = true;
+    }
+};
+static KeyWizard g_wizard;
+static bool g_unsupported_key = false;
+
 static bool capturing_binding() {
-    return g_capture >= 0 || g_pad_capture >= 0 || g_hot_capture >= 0;
+    return g_wizard.open || g_capture >= 0 || g_pad_capture >= 0 || g_hot_capture >= 0;
 }
 
 // Use the hub's existing SDL handles so every connected pad can drive the
@@ -547,6 +617,7 @@ static int g_link_port = 9418;
 
 static void load_hub() {
     std::ifstream f(hub_ini());
+    bool has_mouse_keys = false;
     std::string l;
     while (std::getline(f, l)) {
         const size_t eq = l.find('=');
@@ -568,10 +639,15 @@ static void load_hub() {
                 if (k == std::string("pad.") + kKeys[i].key) g_padmap[i] = v;
         }
         else if (k == "memcard_dir") set_buf(g_common.memcard_dir, v);
-        else if (k.rfind("bind.", 0) == 0) {
-            for (int i = 0; i < kKeyCount; ++i)
-                if (k == std::string("bind.") + kKeys[i].key)
-                    g_binds[i] = v == "None" ? SDL_SCANCODE_UNKNOWN : SDL_GetScancodeFromName(v.c_str());
+        else if (k.rfind("bind.", 0) == 0 || k.rfind("mouse_bind.", 0) == 0) {
+            const bool mouse = k.rfind("mouse_bind.", 0) == 0;
+            const auto name = k.substr(k.find('.') + 1);
+            for (int i = 0; i < kKeyCount; ++i) {
+                if (name != kKeys[i].key) continue;
+                has_mouse_keys |= mouse;
+                g_binds[mouse][i] = v == "None" ? SDL_SCANCODE_UNKNOWN : SDL_GetScancodeFromName(v.c_str());
+                break;
+            }
         } else if (k.rfind("hotpad.", 0) == 0) {
             for (int i = 0; i < kHotCount; ++i)
                 if (k == std::string("hotpad.") + kHot[i].key) g_hotpad[i] = n;
@@ -590,6 +666,18 @@ static void load_hub() {
                 for (size_t i = 0; i < g_state[g].edit.size(); ++i)
                     if (k == "path." + id + "." + std::to_string(i + 1)) set_buf(g_state[g].edit[i].data(), v);
             }
+    }
+    if (!has_mouse_keys) {
+        // Upgrade the untouched layout and the old WASD-only edit that left
+        // W/A/S doubled on R1, Triangle and Circle. Keep other custom layouts.
+        bool stock = true, overlap = true;
+        const SDL_Scancode wasd[] = {SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D};
+        for (int i = 0; i < kKeyCount; ++i) {
+            stock &= g_binds[0][i] == kKeys[i].legacy;
+            overlap &= g_binds[0][i] == (i < 4 ? wasd[i] : kKeys[i].legacy);
+        }
+        if (stock || overlap) reset_binds(0);
+        g_binds[1] = g_binds[0];
     }
     if (!g_boot_preferences_migrated) {
         // Old launcher files always echoed false for HLE, which the runtime
@@ -618,7 +706,10 @@ static void save_hub() {
     for (auto& fld : g_fields) f << fld.name << "=" << *fld.v << "\n";
     f << "bios=" << g_common.bios << "\nmemcard_dir=" << g_common.memcard_dir << "\ndevice=" << g_device << "\n";
     for (int i = 0; i < kKeyCount; ++i) f << "pad." << kKeys[i].key << "=" << g_padmap[i] << "\n";
-    for (int i = 0; i < kKeyCount; ++i) f << "bind." << kKeys[i].key << "=" << bind_name(g_binds[i]) << "\n";
+    for (int i = 0; i < kKeyCount; ++i) {
+        f << "bind." << kKeys[i].key << "=" << bind_name(g_binds[0][i]) << "\n";
+        f << "mouse_bind." << kKeys[i].key << "=" << bind_name(g_binds[1][i]) << "\n";
+    }
     for (int i = 0; i < kHotCount; ++i) f << "hot." << kHot[i].key << "=" << g_hot[i] << "\n";
     for (int i = 0; i < kHotCount; ++i) f << "hotpad." << kHot[i].key << "=" << g_hotpad[i] << "\n";
     for (int g = 0; g < kGameCount; ++g) {
@@ -639,7 +730,7 @@ static void write_keybinds(int g) {
     f << "# Written by the Armored Core launcher; the same mapping is used by every game.\n\n[player1]\n";
     for (int i = 0; i < kKeyCount; ++i) {
         char line[96];
-        std::snprintf(line, sizeof(line), "%-10s= %s\n", kKeys[i].key, bind_name(g_binds[i]));
+        std::snprintf(line, sizeof(line), "%-10s= %s\n", kKeys[i].key, bind_name(g_binds[g_common.mouse_aim][i]));
         f << line;
     }
     f << "\n[player2]\n";
@@ -1253,18 +1344,11 @@ static void panel_device() {
                   "Single-player controls. Stick travel adjusts walking, turning and vertical aim. Boost and menus keep their original behavior.");
     if (c.dual)
         check_row("Duplicate face on shoulders", &c.dual_dup,
-                  "Also presses L1 = Triangle, R1 = Cross, L2 = Circle, R2 = Square while dual analog is on.");
+                  "Maps controller shoulders to face buttons. Keyboard strafing and pitch stay independent.");
     check_row("Mouse aiming", &c.mouse_aim,
               "Move the mouse during combat to turn and aim vertically. Menus release the pointer.");
-    if (c.mouse_aim) {
-        slider_row("Mouse aim sensitivity", &c.mouse_aim_sensitivity, 25, 200, "%d%%",
-                   "Adjust mouse response. Enable Proportional sticks for variable-speed turning where supported.");
-        static const char* const actions[] = {"Disabled", "Move forward", "Move backward", "Turn left", "Turn right", "Change weapon", "Boost", "Fire", "Energy blade", "Strafe left", "Look up", "Strafe right", "Look down", "Target Assist"};
-        combo_row("Left mouse button", &c.mouse_left_action, actions, 14);
-        combo_row("Right mouse button", &c.mouse_right_action, actions, 14);
-        combo_row("Middle mouse button", &c.mouse_middle_action, actions, 14,
-                  "Target Assist toggles a target lock only when that feature is enabled.");
-    }
+    note(c.mouse_aim ? "Keyboard + Mouse is active. Adjust aiming and buttons on that tab."
+                     : "Keyboard is active. Enable mouse aiming to use Keyboard + Mouse.");
     slider_row("Stick deadzone", &c.deadzone, 0, 50, "%d%%",
                "How far a stick must move before it registers. Raise it if the stick drifts.");
     ImGui::Spacing();
@@ -1280,38 +1364,163 @@ static void panel_device() {
 
 static void panel_padmap() {
     heading("MAP", "CONTROLLER BUTTONS");
-    note("Select a binding, then press the control on your controller. Esc cancels, Delete unbinds.");
+    note("Select a controller button to remap it. Esc cancels and Delete unbinds. Edit fallback keys on the active keyboard tab.");
     ImGui::Spacing();
-    for (int i = 0; i < kKeyCount; ++i) {
-        ImGui::PushID(2000 + i);
-        row_label(kKeys[i].label);
-        const bool waiting = g_pad_capture == i;
-        if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
-        if (ImGui::Button((std::string(waiting ? "Press a control..." : g_padmap[i].c_str()) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
-            g_pad_capture = waiting ? -1 : i;
-        if (waiting) ImGui::PopStyleColor();
-        ImGui::PopID();
+    if (ImGui::BeginTable("pad_bindings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Pad input", ImGuiTableColumnFlags_WidthStretch, 1);
+        ImGui::TableSetupColumn(g_common.mouse_aim ? "Keyboard + Mouse fallback" : "Keyboard fallback",
+                                ImGuiTableColumnFlags_WidthStretch, 1.3f);
+        ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch, 1);
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < kKeyCount; ++i) {
+            ImGui::PushID(2000 + i);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(kKeys[i].label);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextDisabled("%s", bind_name(g_binds[g_common.mouse_aim][i]));
+            ImGui::TableSetColumnIndex(2);
+            const bool waiting = g_pad_capture == i;
+            if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
+            if (ImGui::Button((std::string(waiting ? "Press a control..." : g_padmap[i].c_str()) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
+                g_pad_capture = waiting ? -1 : i;
+            if (waiting) ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
     }
     ImGui::Spacing();
     if (ImGui::Button("Reset controller to defaults")) { reset_padmap(); g_pad_capture = -1; }
 }
 
-static void panel_input() {
-    heading("KBD", "KEYBOARD");
-    note("Keyboard controls are the same in every game. Select a binding, then press a key. Esc cancels, Delete or Backspace unbinds.");
+static void keyboard_wizard(int layout) {
+    auto& wizard = g_wizard;
+    if (ImGui::Button("Keyboard wizard")) {
+        g_capture = -1;
+        wizard = {};
+        wizard.open = true;
+        wizard.history[0] = g_binds[layout];
+        ImGui::OpenPopup("Keyboard wizard");
+    }
+    if (!wizard.open) return;
+    ImGui::SetNextWindowSize(ImVec2(std::min(620 * g_ui, ImGui::GetIO().DisplaySize.x - 30), 0));
+    if (!ImGui::BeginPopupModal("Keyboard wizard", nullptr,
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    const bool review = wizard.step == kActionCount;
+    const auto& draft = wizard.history[wizard.step];
+    ImGui::TextColored(kCyan, "%s", layout ? "KEYBOARD + MOUSE" : "KEYBOARD");
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d / %d", std::min(wizard.step + 1, kActionCount), kActionCount);
+    ImGui::ProgressBar(float(wizard.step) / kActionCount, ImVec2(-FLT_MIN, 6 * g_ui), "");
     ImGui::Spacing();
-    for (int i = 0; i < kKeyCount; ++i) {
-        ImGui::PushID(i);
-        row_label(kKeys[i].label);
-        const bool waiting = g_capture == i;
-        if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
-        if (ImGui::Button((std::string(waiting ? "Press a key..." : bind_name(g_binds[i])) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
-            g_capture = waiting ? -1 : i;
-        if (waiting) ImGui::PopStyleColor();
-        ImGui::PopID();
+    if (review) {
+        ImGui::TextUnformatted("Review your keys");
+        if (ImGui::BeginTable("review", 4, ImGuiTableFlags_RowBg)) {
+            for (int col = 0; col < 4; ++col)
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, col % 2 ? 1.f : 2.f);
+            for (int row = 0; row < kActionCount / 2; ++row) {
+                for (int i : {row, row + kActionCount / 2}) {
+                    const auto& action = kActions[i];
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(action.label);
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(kCyan, "%s", bind_name(draft[action.index]));
+                }
+            }
+            ImGui::EndTable();
+        }
+        note("Enter applies this layout. Backspace goes back. Esc discards changes.");
+    } else {
+        const auto& action = kActions[wizard.step];
+        ImGui::Text("Press a key for %s", action.label);
+        ImGui::TextColored(kCyan, "Current key    %s", bind_name(draft[action.index]));
+        note("Occupied keys swap. Tab skips this action. Backspace goes back. Delete clears the key. Esc cancels.");
+        if (wizard.unsupported) ImGui::TextColored(kBad, "This key is unavailable in Unity. Try another key.");
     }
     ImGui::Spacing();
-    if (ImGui::Button("Reset keyboard to defaults")) { reset_binds(); g_capture = -1; }
+    ImGui::BeginDisabled(!wizard.step);
+    if (ImGui::Button("Back")) wizard.back();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (review) {
+        if (ImGui::Button("Apply layout")) wizard.apply = true;
+    } else {
+        if (ImGui::Button("Skip")) wizard.next(SDL_SCANCODE_UNKNOWN, true);
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) wizard.next(SDL_SCANCODE_UNKNOWN);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) wizard.cancel = true;
+    if (wizard.apply || wizard.cancel) {
+        if (wizard.apply && !wizard.cancel) {
+            g_binds[layout] = draft;
+            g_common.mouse_aim = layout;
+        }
+        wizard.open = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+static void panel_input(int layout) {
+    auto& c = g_common;
+    if (g_capture_layout != layout) g_capture = -1;
+    g_capture_layout = layout;
+    if (ImGui::RadioButton(layout ? "Use keyboard + mouse" : "Use keyboard layout", c.mouse_aim == layout))
+        c.mouse_aim = layout;
+    ImGui::SameLine();
+    keyboard_wizard(layout);
+    ImGui::SameLine();
+    if (ImGui::Button("Reset this layout")) {
+        reset_binds(layout);
+        g_capture = -1;
+        if (layout) {
+            const CommonSettings defaults;
+            c.mouse_aim_sensitivity = defaults.mouse_aim_sensitivity;
+            c.mouse_left_action = defaults.mouse_left_action;
+            c.mouse_right_action = defaults.mouse_right_action;
+            c.mouse_middle_action = defaults.mouse_middle_action;
+        }
+    }
+    note("Shared by all games. Select a key to change it. Occupied keys swap. Esc cancels and Delete clears.");
+    if (g_capture >= 0 && g_unsupported_key)
+        ImGui::TextColored(kBad, "This key is unavailable in Unity. Try another key.");
+    if (layout) {
+        heading("AIM", "MOUSE");
+        slider_row("Mouse aim sensitivity", &c.mouse_aim_sensitivity, 25, 200, "%d%%",
+                   "Adjust mouse response. Enable Proportional sticks for variable-speed turning where supported.");
+        static const char* const actions[] = {"Disabled", "Move forward", "Move backward", "Turn left", "Turn right", "Change weapon", "Boost", "Fire", "Energy blade", "Strafe left", "Look up", "Strafe right", "Look down", "Target Assist"};
+        combo_row("Left mouse button", &c.mouse_left_action, actions, 14);
+        combo_row("Right mouse button", &c.mouse_right_action, actions, 14);
+        combo_row("Middle mouse button", &c.mouse_middle_action, actions, 14,
+                  "Target Assist toggles a target lock only when that feature is enabled.");
+    }
+    auto key = [&](int i, const char* action) {
+        ImGui::PushID(i);
+        row_label(action);
+        const bool waiting = g_capture == i;
+        if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
+        const char* label = waiting ? "Press a key..." : bind_name(g_binds[layout][i]);
+        if (ImGui::Button((std::string(label) + "###binding").c_str(), ImVec2(-FLT_MIN, 0))) {
+            g_capture = waiting ? -1 : i;
+            g_unsupported_key = false;
+        }
+        if (waiting) ImGui::PopStyleColor();
+        ImGui::PopID();
+    };
+    if (ImGui::BeginTable("key_layout", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) {
+        for (int i = 0; i < kActionCount; ++i) {
+            if (i == 0 || i == kActionCount / 2) {
+                ImGui::TableNextColumn();
+                heading(i ? "02" : "01", i ? "ACTIONS" : "MOVEMENT");
+            }
+            key(kActions[i].index, kActions[i].label);
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::CollapsingHeader("Stick directions"))
+        for (int i = 16; i < kKeyCount; ++i) key(i, kKeys[i].label);
 }
 
 static std::string hotpad_label(int v) {
@@ -1783,7 +1992,8 @@ int main(int argc, char** argv) {
     }
     set_buf(g_common.memcard_dir, (g_root / "saves").string());
     init_fields();
-    reset_binds();
+    reset_binds(0);
+    reset_binds(1);
     reset_padmap();
     reset_hotkeys();
     load_hub();
@@ -1864,6 +2074,7 @@ int main(int argc, char** argv) {
 #ifdef AC1_RETROACHIEVEMENTS
         Achievements::pump();
 #endif
+        bool keyboard_visible = false, pad_visible = false, hotkeys_visible = false;
         bool linking = false;
 #if defined(__linux__) || defined(_WIN32)
         LinkVS::update(LinkVS::lookup);
@@ -1874,6 +2085,15 @@ int main(int argc, char** argv) {
         bool pads_changed = false;
         const bool was_capturing = capturing_binding();
         while (SDL_PollEvent(&ev)) {
+            if (g_wizard.open && ev.type == SDL_EVENT_KEY_DOWN) {
+                if (!ev.key.repeat) g_wizard.press(ev.key.scancode);
+                continue;
+            }
+            if (g_wizard.open && ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
+                g_wizard.cancel = true;
+                continue;
+            }
             if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED) pads_changed = true;
             if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) identify_pad(ev.gbutton.which);
             if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST &&
@@ -1946,8 +2166,13 @@ int main(int argc, char** argv) {
             }
             if (g_capture >= 0 && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
                 const SDL_Scancode sc = ev.key.scancode;
-                if (sc == SDL_SCANCODE_DELETE || sc == SDL_SCANCODE_BACKSPACE) g_binds[g_capture] = SDL_SCANCODE_UNKNOWN;
-                else if (sc != SDL_SCANCODE_ESCAPE) g_binds[g_capture] = sc;
+                const bool clear = sc == SDL_SCANCODE_DELETE || sc == SDL_SCANCODE_BACKSPACE;
+                if (!clear && sc != SDL_SCANCODE_ESCAPE && !playable_key(sc)) {
+                    g_unsupported_key = true;
+                    continue;
+                }
+                if (sc != SDL_SCANCODE_ESCAPE)
+                    bind_key(g_binds[g_capture_layout], g_capture, clear ? SDL_SCANCODE_UNKNOWN : sc);
                 g_capture = -1;
                 continue;
             }
@@ -2151,16 +2376,26 @@ int main(int argc, char** argv) {
                         ImGui::EndChild();
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Keyboard")) {
+                    if (ImGui::BeginTabItem("Keyboard", nullptr, sub(1))) {
                         enter_menu_panel(down);
                         panel_begin("p_kbd", fw);
-                        panel_input();
+                        keyboard_visible = true;
+                        panel_input(0);
                         ImGui::EndChild();
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Controller")) {
+                    if (ImGui::BeginTabItem("Keyboard + Mouse", nullptr, sub(4))) {
+                        enter_menu_panel(down);
+                        panel_begin("p_mouse", fw);
+                        keyboard_visible = true;
+                        panel_input(1);
+                        ImGui::EndChild();
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Controller", nullptr, sub(2))) {
                         enter_menu_panel(down);
                         panel_begin("p_pad", fw);
+                        pad_visible = true;
                         panel_padmap();
                         ImGui::EndChild();
                         ImGui::EndTabItem();
@@ -2168,6 +2403,7 @@ int main(int argc, char** argv) {
                     if (ImGui::BeginTabItem("Hotkeys", nullptr, sub(3))) {
                         enter_menu_panel(down);
                         panel_begin("p_hot", fw);
+                        hotkeys_visible = true;
                         panel_hotkeys();
                         ImGui::EndChild();
                         ImGui::EndTabItem();
@@ -2208,6 +2444,12 @@ int main(int argc, char** argv) {
             first_tab = -1;
         }
         ImGui::EndChild();
+
+        // Switching tabs with the pointer cancels a pending capture. Never
+        // let a hidden field consume a key intended for the new panel.
+        if (!keyboard_visible) g_capture = -1;
+        if (!pad_visible) g_pad_capture = -1;
+        if (!hotkeys_visible) g_hot_capture = -1;
 
         // Footer rule, Quit, and the amber PLAY button with a glow.
         {

@@ -6481,18 +6481,16 @@ static bool controller_source_pressed_h(SDL_GameController* h, const ControllerS
     }
 }
 
-/* Keyboard -> PSX button word for `player` (1 or 2), via the configurable
- * keybinds.ini map (psx_keybinds). Defaults reproduce the old hardcoded layout
- * (arrows=d-pad, X/S/Z/A=Cross/Circle/Square/Triangle, Q/W/E/R=L1/R1/L2/R2,
- * Return=Start, RShift=Select) plus T/Y=L3/R3 stick clicks. */
+/* Both the keyboard seat and a controller's fallback read keybinds.ini.
+ * Shoulder duplication is a physical controller option. Applying it to the
+ * keyboard would turn strafing and pitch into face button presses. */
 static uint16_t pad_from_keyboard(int player, bool suppress_stick_axes = false) {
     /* Without input focus the keyboard reads as released: SDL's cached key
      * array can hold keys pressed while another application had focus. */
     if (!host_hotkey_input_focused()) return 0xFFFF;
     const Uint8* keys = SDL_GetKeyboardState(NULL);
     const int da = (dual_analog_buttons && !suppress_stick_axes) ? 1 : 0;
-    const int dup = (da && dual_analog_duplicate_face) ? 1 : 0;
-    return psx_keybinds_pad_word_ex(keys, player, da, dup);
+    return psx_keybinds_pad_word_ex(keys, player, da, 0);
 }
 
 /* A left/right ANALOG-STICK axis source (LEFTX/LEFTY/RIGHTX/RIGHTY), as opposed

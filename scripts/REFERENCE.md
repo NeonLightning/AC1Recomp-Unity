@@ -30,6 +30,12 @@ export RECOMPLAUNCHER=1 RECOMPLAUNCHER_DATA="$PWD/recompdata"
 
 For Project Phantasma use `--acpp=...` and `--title=project-phantasma`. For Master of Arena use `--moa1=...` and `--moa2=...` together and launch with `--title=master-of-arena`.
 
+### Keyboard profiles
+
+The hub and individual launchers share `launcher.ini`. The [keyboard wizard](../README.md#keyboard-layouts) edits `bind.*` for keyboard or `mouse_bind.*` for keyboard and mouse. On upgrade, existing custom bindings seed both layouts. The original preset and the overlapping WASD edit of that preset migrate to the new defaults.
+
+The launcher writes the layout selected by `mouse_aim` to the game's `keybinds.ini` under `[player1]`. The controller fallback reads those same keys. Controller sources stay in `input.ini`. Shoulder duplication applies only to the controller.
+
 ### Unity presentation and mouse preferences
 
 RecompLauncher writes the shared `settings.toml`. The following values apply to all three titles when launched through Unity.
