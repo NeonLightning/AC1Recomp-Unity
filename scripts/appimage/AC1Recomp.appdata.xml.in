@@ -13,13 +13,13 @@
   </description>
   <launchable type="desktop-id">io.github.neonlightning.ac1recomp.desktop</launchable>
   <categories><category>Game</category><category>ActionGame</category></categories>
-  <url type="homepage">https://github.com/NeonLightning/AC1Recomp</url>
-  <url type="bugtracker">https://github.com/NeonLightning/AC1Recomp/issues</url>
-  <url type="help">https://github.com/NeonLightning/AC1Recomp#readme</url>
+  <url type="homepage">https://github.com/NeonLightning/AC1Recomp-Unity</url>
+  <url type="bugtracker">https://github.com/NeonLightning/AC1Recomp-Unity/issues</url>
+  <url type="help">https://github.com/NeonLightning/AC1Recomp-Unity#readme</url>
   <developer id="io.github.neonlightning"><name>NeonLightning</name></developer>
   <releases>
     <release version="@VERSION@" date="@DATE@">
-      <url>https://github.com/NeonLightning/AC1Recomp/releases/tag/@VERSION@</url>
+      <url>https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/@VERSION@</url>
     </release>
   </releases>
 </component>
