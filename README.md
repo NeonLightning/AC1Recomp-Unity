@@ -1,76 +1,35 @@
-# AC1Recomp-Unity · 0.3.3 Unity preview
+# AC1Recomp-Unity
 
-[**Download the 0.3.3 Unity test packages**](https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/0.3.3)
+Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows or Linux with widescreen support, customizable controls, and in-game settings.
 
-This experimental build combines [AC1Recomp 0.2.18](https://github.com/NeonLightning/AC1Recomp) with the AC1Unity player.
-**Use a separate installation and profile.** The application ID, RecompLauncher identity and AppImage update feed still point to AC1Recomp. Use this repository’s Releases page for Unity test updates.
+<a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="AC1Recomp listing on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-Use the Linux tarball or Windows x64 ZIP for RecompLauncher. Extract the whole
-archive into a writable folder. Keep `runtime/toolchain/` in place. All three
-packages include the offline compiler, Python, CMake, Ninja and development
-headers. No system build tools or Unity Editor are needed to play. The package has four app
-entry points and includes internal build tools. Setup generates playable code
-on the user's computer from their own discs.
+This experimental Unity preview combines AC1Recomp with the AC1Unity player on Linux and Windows. The [AC1Recomp project](https://github.com/NeonLightning/AC1Recomp) shares the application ID, RecompLauncher listing and AppImage update feed with this preview. Use a separate installation and profile and download Unity updates from this repository.
 
-For the Linux tarball, use an extractor that preserves hard links, such as
-`tar -xzf`, on a filesystem that supports them. Several compiler names share
-one file. Copying those names as independent files uses extra disk space.
-Keep room for your disc images, generated code and build cache after extraction.
+## What’s new in 0.3.3
 
-| Executable | Selection |
-| --- | --- |
-| ArmoredCoreLauncher | Setup and title selection |
-| runtime/AC1 | Armored Core 1.0 or 1.1 |
-| runtime/ArmoredCoreProjectPhantasma | Project Phantasma |
-| runtime/ArmoredCoreMasterOfArena | Master of Arena discs 1 and 2 |
+- Mouse aiming controls turn and pitch during combat. Left-click fires, right-click changes weapon and middle-click toggles Target Assist when enabled. All three buttons are remappable.
+- Graphics and mod preferences are synchronized, including PGXP, texture filtering, Enhanced Audio and Rewind.
+- Unity frame interpolation works with both OpenGL and Vulkan. Fast boot and HLE BIOS preferences migrate from older profiles.
+- The launcher follows the system light or dark theme, with a session theme toggle carried over from AC1Recomp.
 
-UnityPlayer.so on Linux and UnityPlayer.dll on Windows present frames from a separate native renderer process running
-the same game binary. The renderer uses a hidden SDL window and exchanges
-frames and input with Unity through shared memory. Play requires a Vulkan-capable
-GPU and driver. Set `AC1_NATIVE=1` for the native window. Link VS stays native.
-Windows uses the same four names with an .exe suffix. Allow space for Unity data
-next to the generated executable. NTFS can share the files with hard links.
-This preview retains the original
-application ID and update feed. Use a separate profile for testing.
+## Download AC1Recomp-Unity 0.3.3
 
-## Building the Windows preview on Linux
+Bring your own US disc images. The launcher builds each game on your computer during setup. All three packages include the offline compiler, Python, CMake, Ninja and development headers. The Unity Editor and system development tools are unnecessary for play.
 
-Install the matching Windows Mono player module and the MinGW x64 toolchain.
-Use a clean unity/build-win folder and keep the Linux player in unity/build.
-Review unity/windows-player.json before packaging. The build excludes the
-standalone Unity executable and crash handler.
+| Platform | Download | How to start |
+| --- | --- | --- |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/armored-core-recomp-0.3.3-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/AC1Recomp-0.3.3-x86_64.AppImage) | Allow the file to run as a program, then open it. |
+| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/armored-core-recomp-0.3.3-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
 
-```sh
-xvfb-run -a bash unity/scripts/build-windows-player.sh
-python3 unity/index.py
-bash scripts/build_windows.sh
-```
+Use the ZIP or tarball with RecompLauncher. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. Preserve hard links when extracting the Linux tarball to save disk space.
 
-## Building the Linux preview
+[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.3/SHA256SUMS)
 
-Set UNITY_EDITOR to your Unity 6000.0.85f2 Editor binary. With glslc and the
-AC1Recomp Linux build dependencies installed, run from the repository root
-with a clean unity/build directory.
+**AppImage updates** — The shared feed currently serves AC1Recomp releases. Download Unity preview updates from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases). Normal startup works offline.
 
-```sh
-xvfb-run -a bash unity/scripts/build-player.sh
-python3 unity/shader.py
-python3 unity/index.py
-# Review unity/player.json and unity/sources.json before packaging.
-AC1RECOMP_DIST_DIR="$PWD/dist/candidate" scripts/build_linux_packages.sh both /tmp
-```
-
-Run `python3 scripts/check_unity_install.py PATH` on the extracted tarball
-directory containing ArmoredCoreLauncher. Use
-`bash scripts/test_appimage_offline.sh APPIMAGE_OR_TARBALL PRIVATE_US_AC1_1_0_CHD` to test
-first-run compilation without network access or host development tools.
-For a prepared disposable profile, run
-`bash scripts/test_unity_display.sh ENTRY PROFILE TITLE DISC RENDERER`.
-ENTRY is the unpacked AppRun or tarball launcher. The test rig uses Xvfb
-and xauth for a private desktop and blocks access to those tools inside
-the game. Neither is required for play.
-
-The setup and game notes below come from the [upstream AC1Recomp project](https://github.com/NeonLightning/AC1Recomp). For this test, use the Unity downloads above.
+**Updating?** [Back up your saves](#controls-and-saves) first. Extract the new archive into a fresh writable folder. Keep the entire `runtime` directory, including `runtime/toolchain`, beside the launcher. Allow space for disc images, locally generated code and the build cache.
 
 ## Getting started
 
@@ -92,6 +51,8 @@ Choose a CHD, CUE, BIN or raw ISO. If you have a CUE and BIN, select the CUE and
 Repeat these steps for each game you want to play. If you use RecompLauncher, follow **Easy Setup** below instead.
 
 ## RecompLauncher
+
+The public listing currently uses the AC1Recomp release feed. Use the Unity packages linked above for this preview.
 
 Choose a game and run **Easy Setup** with your own disc images. After setup, press **Play** to start that game directly. In **Settings**, change display, audio and fast-forward options or turn on **Bundled mods**. Choose **Use game settings** to keep the selections from the in-game menu. Use **Open Mods Folder** for local packages.
 
@@ -256,11 +217,12 @@ The 16:9 and 21:9 views use one projection across the screen on OpenGL and Vulka
 Select a game, open **Mods → Cheats**, tick the box and choose the effects you want. Start the game from the launcher. Changes take effect on the next launch.
 
 - **Target Assist** is shared across all three games. Turn it on in **Mods → Cheats** or the in-game **Cheats** menu. It works independently of **Enable cheats** and pauses RetroAchievements for the rest of the session.
-  - Press R3 or middle-click to lock onto a visible enemy in range. The targeting frame turns light red while locked. Press again to release.
+  - Press R3 or the configured mouse button (middle-click by default) to lock onto a visible enemy in range. The targeting frame turns light red while locked. Press again to release.
   - Flick the right stick or mouse to switch enemies. Pull down to cancel when there is no target in that direction.
   - Cover can interrupt line of sight for about two seconds, or about ten seconds when radar covers the target.
   - Project Phantasma and Master of Arena keep the assist corrections for the current Arena replay in memory. Playback uses the game's replay cameras.
   - These changes come from [AC1Recomp PR #9 by Brian Blakely](https://github.com/NeonLightning/AC1Recomp/pull/9).
+  - Supported modes include Armored Core 1.0 and 1.1 missions, Project Phantasma missions and Arena, and Master of Arena missions, AC Test and EX Arena. In EX Arena, face your opponent before locking on. Target Assist disengages during replays. In Armored Core and Master of Arena, walls within the same room may not block the lock.
 - All three games offer max credits, infinite AP, energy and ammunition, and part unlocks.
 - Armored Core also offers Human Plus, unlimited mission time and weak enemies.
 - Master of Arena has a weak opponent option for the arena.
@@ -340,6 +302,59 @@ Try **OpenGL** with **Internal Resolution** disabled. Turn off external textures
 ## More help
 
 See the [reference guide](scripts/REFERENCE.md) for launcher settings, RecompLauncher, and instructions for building from source.
+
+## Unity runtime
+
+| Executable | Selection |
+| --- | --- |
+| ArmoredCoreLauncher | Setup and title selection |
+| runtime/AC1 | Armored Core 1.0 or 1.1 |
+| runtime/ArmoredCoreProjectPhantasma | Project Phantasma |
+| runtime/ArmoredCoreMasterOfArena | Master of Arena discs 1 and 2 |
+
+UnityPlayer.so on Linux and UnityPlayer.dll on Windows present frames from a separate native renderer process running
+the same game binary. The renderer uses a hidden SDL window and exchanges
+frames and input with Unity through shared memory. Play requires a Vulkan-capable
+GPU and driver. Set `AC1_NATIVE=1` for the native window. Link VS stays native.
+Windows uses the same four names with an .exe suffix. Allow space for Unity data
+next to the generated executable. NTFS can share the files with hard links.
+
+## Building the Windows preview on Linux
+
+Install the matching Windows Mono player module and the MinGW x64 toolchain.
+Use a clean unity/build-win folder and keep the Linux player in unity/build.
+Review unity/windows-player.json before packaging. The build excludes the
+standalone Unity executable and crash handler.
+
+```sh
+xvfb-run -a bash unity/scripts/build-windows-player.sh
+python3 unity/index.py
+bash scripts/build_windows.sh
+```
+
+## Building the Linux preview
+
+Set UNITY_EDITOR to your Unity 6000.0.85f2 Editor binary. With glslc and the
+AC1Recomp Linux build dependencies installed, run from the repository root
+with a clean unity/build directory.
+
+```sh
+xvfb-run -a bash unity/scripts/build-player.sh
+python3 unity/shader.py
+python3 unity/index.py
+# Review unity/player.json and unity/sources.json before packaging.
+AC1RECOMP_DIST_DIR="$PWD/dist/candidate" scripts/build_linux_packages.sh both /tmp
+```
+
+Run `python3 scripts/check_unity_install.py PATH` on the extracted tarball
+directory containing ArmoredCoreLauncher. Use
+`bash scripts/test_appimage_offline.sh APPIMAGE_OR_TARBALL PRIVATE_US_AC1_1_0_CHD` to test
+first-run compilation without network access or host development tools.
+For a prepared disposable profile, run
+`bash scripts/test_unity_display.sh ENTRY PROFILE TITLE DISC RENDERER`.
+ENTRY is the unpacked AppRun or tarball launcher. The test rig uses Xvfb
+and xauth for a private desktop and blocks access to those tools inside
+the game. Neither is required for play.
 
 ### Private Linux development build
 
