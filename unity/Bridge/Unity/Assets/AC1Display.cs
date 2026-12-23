@@ -9,6 +9,10 @@ sealed class AC1Display
     float poll;
     int width, mode=-1, vsync=-1;
     bool lock30;
+    int interpolationRate=-1;
+    public bool Interpolate {get;private set;}
+    public bool MouseAim {get;private set;}
+    public float MouseAimSensitivity {get;private set;} = 1f;
     public float Aspect {get;private set;} = 16f/9;
     public bool Smooth {get;private set;}
     public float Scanlines {get;private set;}
@@ -89,8 +93,14 @@ sealed class AC1Display
             long next=live+saved+File.GetLastWriteTimeUtc(mods).Ticks+File.GetLastWriteTimeUtc(launcher).Ticks;
             if (session!=null) next+=File.GetLastWriteTimeUtc(session).Ticks;
             if (next==stamp) return;
-            var video=Read(live>saved?runtime:title,"video");
-            if (!video.ContainsKey("fullscreen")) return;
+            // The launcher stages the selected title's settings into the runtime.
+            // The game reads that file, so an unrelated newer title file must not
+            // override it. Profiles without a staged file use the title defaults.
+            string settings=File.Exists(runtime)?runtime:title;
+            var video=Read(settings,"video");
+            var controls=Read(settings,"controller");
+            MouseAim=Get(controls,"mouse_aim")=="true";
+            MouseAimSensitivity=Mathf.Clamp(Number(controls,"mouse_aim_sensitivity",100),25,200)/100f;
             var hub=Read(launcher,"");
             var bezel=Read(mods,"@bezel");
             SetBezel(Get(bezel,"artwork"));
@@ -113,17 +123,20 @@ sealed class AC1Display
             bool cap=Get(hub,"lock_30fps")=="1";
             int limit=Number(menu,"cap",-1);
             if (limit>=0) cap=limit!=0;
-            if (sync!=vsync || cap!=lock30) {
-                vsync=sync; lock30=cap;
+            bool interpolate=!cap && Get(video,"frame_interpolation")=="true";
+            int refresh=Mathf.Clamp(Mathf.RoundToInt((float)Screen.currentResolution.refreshRateRatio.value),60,360);
+            int rate=interpolate?refresh:60;
+            if (sync!=vsync || cap!=lock30 || interpolate!=Interpolate || rate!=interpolationRate) {
+                vsync=sync; lock30=cap; Interpolate=interpolate; interpolationRate=rate;
                 QualitySettings.vSyncCount=cap?0:sync;
-                Application.targetFrameRate=cap?30:sync==0?60:-1;
+                Application.targetFrameRate=cap?30:sync==0?rate:-1;
             }
             Smooth=Get(image,"smoothing",Get(video,"antialiasing")=="true"?"smooth":"sharp")=="smooth";
             string model=Get(crt,"screen_model",Get(video,"crt_filter"));
             Model=model=="crt"?1:model=="composite"?2:model=="trinitron"?3:0;
             Scanlines=Get(crt,"scanlines",Get(video,"scanlines")=="true"?"on":"off")=="on" ?
                 Mathf.Clamp01(Number(crt,"scanline_strength",50)/100f):0;
-            Debug.Log($"AC1 display mode={mode} width={width} aspect={aspect} vsync={sync} lock30={cap} smooth={Smooth} screen={model} scanlines={Scanlines}");
+            Debug.Log($"AC1 display mode={mode} width={width} aspect={aspect} vsync={sync} lock30={cap} interpolation={Interpolate} refresh={rate} smooth={Smooth} screen={model} scanlines={Scanlines}");
             stamp=next;
         } catch(IOException) { }
     }

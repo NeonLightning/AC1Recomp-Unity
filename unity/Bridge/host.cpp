@@ -100,7 +100,7 @@ static int transport(char **args){
         int bank=(packet[12]>>2)&1;
         bool wantsMesh=packet[12]&16;
         packet[12]&=0x63;
-        if (memcmp(previous,packet,13) || packet[13]) {
+        if (memcmp(previous,packet,13) || packet[13] || ac_relative_motion(packet)) {
             unsigned head=__atomic_load_n(&io->head,__ATOMIC_RELAXED);
             if (head-__atomic_load_n(&io->tail,__ATOMIC_ACQUIRE)<AC1_QUEUE_SIZE) {
                 memcpy(io->input[head%AC1_QUEUE_SIZE],packet,14);

@@ -230,7 +230,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp/runtime/src/input.inc"))
     add_library(ac-title-launcher OBJECT launcher/main.cpp launcher/mod_settings.cpp)
     target_compile_definitions(ac-title-launcher PRIVATE AC1_TITLE_LAUNCHER)
-    target_compile_features(ac-title-launcher PRIVATE cxx_std_17)
+    set_target_properties(ac-title-launcher PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     target_include_directories(ac-title-launcher PRIVATE
         $<TARGET_PROPERTY:psx-launcher,INCLUDE_DIRECTORIES>)
     foreach(game psx-armored-core psx-project-phantasma psx-master-of-arena)

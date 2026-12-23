@@ -1,6 +1,12 @@
 #include "offscreen.h"
 static AC1Channel *ac_io;
 static bool ac_active=true;
+static bool ac_relative_aim=false;
+static bool ac_combat_active=false;
+static int ac_aim_buttons=0;
+static Uint64 ac_aim_click_until[3]={};
+static int ac_aim_x=0, ac_aim_y=0;
+static Uint64 ac_aim_time=0;
 
 // These SDL driver hooks belong to the statically linked SDL3 pinned in
 // deps.manifest. Feed its own state cache as well as its event queue.
@@ -12,6 +18,21 @@ void SDL_SendMouseButton(Uint64,SDL_Window*,SDL_MouseID,Uint8,bool);
 void SDL_SendMouseWheel(Uint64,SDL_Window*,SDL_MouseID,float,float,SDL_MouseWheelDirection);
 }
 
+static void ac_clear_aim_buttons() {
+    ac_aim_buttons=0;
+    for (auto& until:ac_aim_click_until) until=0;
+}
+static void ac_set_combat(bool active) {
+    if (!ac_io) return;
+    if (active!=ac_combat_active) {
+        ac_combat_active=active;
+        __atomic_store_n(&ac_io->combat,active?1:0,__ATOMIC_RELEASE);
+    }
+    if (!active) {
+        ac_clear_aim_buttons();
+        ac_aim_x=ac_aim_y=0;
+    }
+}
 static void ac_attach() {
     const char *id=getenv("AC1_FRAME_ID");
     if (!id || !getenv("AC1_UNITY_RENDER_CHILD")) return;
@@ -40,6 +61,8 @@ static void ac_input() {
     static_assert(sizeof(keys)/sizeof(keys[0])==64);
     static Uint64 old=0;
     static int buttons=0;
+    int motion_x=0, motion_y=0;
+    bool moved=false;
     unsigned tail=__atomic_load_n(&ac_io->tail,__ATOMIC_RELAXED);
     const unsigned end=__atomic_load_n(&ac_io->head,__ATOMIC_ACQUIRE);
     while (tail!=end) {
@@ -53,7 +76,32 @@ static void ac_input() {
             SDL_SendKeyboardKey(0,0,0,keys[i],!!(mask&(1ULL<<i)));
         old=mask;
         const int next=ac_active ? p[12]&35 : 0;
-        if (ac_active) SDL_SendMouseMotion(0,sdl_window,0,false,p[8]+256*p[9],p[10]+256*p[11]);
+        ac_relative_aim=ac_active && ac_relative_pointer(p);
+        if (ac_relative_aim) {
+            if (ac_combat_active) {
+                ac_aim_buttons=next;
+                const int rising=next & ~buttons;
+                const int bits[]={1,2,32};
+                // SIO may sample after several host input polls. Hold a short
+                // click across those polls so a fast press cannot vanish.
+                for (int i=0;i<3;++i)
+                    if (rising&bits[i]) ac_aim_click_until[i]=SDL_GetTicks()+100;
+            } else ac_clear_aim_buttons();
+            int x=p[8]+256*(p[9]&0x7f), y=p[10]+256*p[11];
+            if (x&0x4000) x-=0x8000;
+            if (y&0x8000) y-=0x10000;
+            if (x || y) {
+                motion_x=std::clamp(motion_x+x,-127,127);
+                motion_y=std::clamp(motion_y+y,-127,127);
+                moved=true;
+                SDL_SendMouseMotion(0,sdl_window,0,true,x,y);
+            }
+        } else {
+            ac_clear_aim_buttons();
+            ac_aim_x=ac_aim_y=motion_x=motion_y=0;
+            moved=false;
+            if (ac_active) SDL_SendMouseMotion(0,sdl_window,0,false,p[8]+256*p[9],p[10]+256*p[11]);
+        }
         for(int b=1;b<=3;b++) {
             int bit=b==1?1:b==2?32:2;
             if ((next^buttons)&bit) SDL_SendMouseButton(0,sdl_window,0,b,!!(next&bit));
@@ -62,6 +110,11 @@ static void ac_input() {
         if (ac_active && p[13]) SDL_SendMouseWheel(0,sdl_window,0,0,p[13]==1?1:-1,SDL_MOUSEWHEEL_NORMAL);
         if (!ac_active && SDL_GetKeyboardFocus()==sdl_window) SDL_SetKeyboardFocus(nullptr);
         __atomic_store_n(&ac_io->tail,++tail,__ATOMIC_RELEASE);
+    }
+    if (moved && ac_relative_aim) {
+        ac_aim_x=motion_x;
+        ac_aim_y=motion_y;
+        ac_aim_time=SDL_GetTicks();
     }
 }
 static bool ac_poll(SDL_Event *ev) {

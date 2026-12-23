@@ -17,7 +17,11 @@ public sealed class AC1Player : MonoBehaviour
         KeyCode.Alpha3, KeyCode.Alpha4, KeyCode.Alpha5, KeyCode.Alpha6, KeyCode.Alpha7,
         KeyCode.Alpha8, KeyCode.Alpha9, KeyCode.Minus, KeyCode.Equals
     };
-    Texture2D screen;
+    Texture2D screen, previous;
+    bool blendReady, blendLogged, mouseCaptured;
+    double lastFrameTime, frameInterval;
+    bool BlendFrames => display.Interpolate && !menu.Visible && (geometry==null || !geometry.Visible);
+
     Material present;
     bool filter;
     public Texture2D Display => screen;
@@ -94,6 +98,8 @@ public sealed class AC1Player : MonoBehaviour
         }
         display.Refresh();
         screen.filterMode=display.Smooth ? FilterMode.Bilinear : FilterMode.Point;
+        if (previous) previous.filterMode=screen.filterMode;
+        if (!BlendFrames) blendReady=false;
         if (Screen.width!=lastWidth || Screen.height!=lastHeight || Screen.fullScreenMode!=lastMode) {
             lastWidth=Screen.width; lastHeight=Screen.height; lastMode=Screen.fullScreenMode;
             Debug.Log($"AC1 Unity window {lastWidth}x{lastHeight} {lastMode}");
@@ -120,9 +126,22 @@ public sealed class AC1Player : MonoBehaviour
             x=Mathf.RoundToInt(Input.mousePosition.x*960f/Screen.width);
             y=Mathf.RoundToInt((Screen.height-Input.mousePosition.y)*540f/Screen.height);
         }
+        bool direct=session.Transport=="shared memory" || session.Transport=="Windows shared memory";
+        bool aim=display.MouseAim && direct && hasFrame && Application.isFocused &&
+                 !menu.Visible && session.CombatActive;
+        int dx=0,dy=0;
+        if (aim && mouseCaptured) {
+            dx=Mathf.RoundToInt(Input.GetAxisRaw("Mouse X")*10f*display.MouseAimSensitivity);
+            dy=Mathf.RoundToInt(-Input.GetAxisRaw("Mouse Y")*10f*display.MouseAimSensitivity);
+        }
+        if (aim!=mouseCaptured) {
+            mouseCaptured=aim;
+            Cursor.lockState=aim?CursorLockMode.Locked:CursorLockMode.None;
+            Cursor.visible=!aim;
+        }
         session.SetInput(buttons, Mathf.Clamp(x, 0, 959), Mathf.Clamp(y, 0, 539),
             mouse, Application.isFocused ? (int)Mathf.Sign(Input.mouseScrollDelta.y) *
-            (Input.mouseScrollDelta.y == 0 ? 0 : 1) : 0, Application.isFocused);
+            (Input.mouseScrollDelta.y == 0 ? 0 : 1) : 0, Application.isFocused,aim,dx,dy);
         if (session.Take(upload,fallback,receive)) {
             if (logged != session.Transport) { logged = session.Transport; Debug.Log("AC1 frame transport: " + logged); }
             bool mesh=geometry!=null && geometry.Visible;
@@ -131,7 +150,24 @@ public sealed class AC1Player : MonoBehaviour
                 hasFrame=true;
                 Debug.Log("AC1 first frame");
             }
-            if (!mesh) screen.Apply(false, false);
+            if (!mesh) {
+                double now=Time.realtimeSinceStartupAsDouble;
+                double interval=now-lastFrameTime;
+                if (BlendFrames && lastFrameTime>0 && interval>=.006 && interval<=.05) {
+                    if (!previous) {
+                        previous=new Texture2D(AC1Session.Width,AC1Session.Height,TextureFormat.BGRA32,false);
+                        previous.wrapMode=TextureWrapMode.Clamp;
+                        previous.filterMode=screen.filterMode;
+                        previous.Apply(false,true);
+                        present.SetTexture("_Previous",previous);
+                    }
+                    Graphics.CopyTexture(screen,previous);
+                    frameInterval=interval;
+                    blendReady=true;
+                } else blendReady=false;
+                screen.Apply(false,false);
+                lastFrameTime=now;
+            } else { blendReady=false; lastFrameTime=0; }
         }
     }
 
@@ -151,7 +187,12 @@ public sealed class AC1Player : MonoBehaviour
 
     void OnApplicationFocus(bool focused)
     {
-        if (!focused && session != null) session.SetInput(0, 0, 0, 0, 0, false);
+        if (!focused) {
+            if (session!=null) session.SetInput(0,0,0,0,0,false);
+            mouseCaptured=false;
+            Cursor.lockState=CursorLockMode.None;
+            Cursor.visible=true;
+        }
     }
 
     void OnRenderImage(RenderTexture source, RenderTexture destination)
@@ -161,6 +202,13 @@ public sealed class AC1Player : MonoBehaviour
         present.SetTexture("_Bezel", display.Bezel ? display.Bezel : Texture2D.blackTexture);
         present.SetVector("_Fit", display.Inset * new Vector4(Mathf.Max(1, aspect), Mathf.Max(1, 1/aspect), 0, 0));
         present.SetFloat("_Filter", filter ? 1 : 0);
+        float blend=blendReady && BlendFrames
+            ? Mathf.Clamp01((float)((Time.realtimeSinceStartupAsDouble-lastFrameTime)/frameInterval)) : 1f;
+        present.SetFloat("_Blend",blend);
+        if (blend<1f && !blendLogged) {
+            blendLogged=true;
+            Debug.Log("AC1 interpolation blending consecutive frames");
+        }
         present.SetFloat("_Scan",display.Scanlines);
         present.SetFloat("_Model",display.Model);
         if (geometry!=null && geometry.Visible) {
@@ -194,11 +242,14 @@ public sealed class AC1Player : MonoBehaviour
 
     void OnDisable()
     {
+        Cursor.lockState=CursorLockMode.None;
+        Cursor.visible=true;
         session?.Dispose();
         menu?.Dispose();
         display?.Close();
         geometry?.Dispose();
         Destroy(present);
         Destroy(screen);
+        if (previous) Destroy(previous);
     }
 }

@@ -100,12 +100,14 @@ struct CommonSettings {
     int spuhq = 0;
     int slot = 1;
     int fastboot = 0;
-    int bioshle = 0;
+    int bioshle = 1;
     int skipfmv = 0;
     int rewind = 0;
     int rewind_depth = 0;     // index into kRewindDepth
     int rewind_interval = 4;  // index into kRewindInterval
     int ff_speed = 4;
+    int mouse_aim = 0, mouse_aim_sensitivity = 100;
+    int mouse_left_action=7, mouse_right_action=5, mouse_middle_action=13;
     int dual = 0;
     int dual_dup = 0;
     int deadzone = 10;  // percent
@@ -124,6 +126,9 @@ struct GameState {
 
 #include "mod_settings.hpp"
 static std::vector<ModFeature> g_mod_features;
+static bool g_mod_preferences_migrated = false;
+static bool g_boot_preferences_migrated = false;
+static ModFeature* find_feature(const char* id);
 
 struct KeyDef {
     const char* key;
@@ -259,6 +264,10 @@ static void init_fields() {
         {"bioshle", &c.bioshle, 0, 1}, {"skipfmv", &c.skipfmv, 0, 1}, {"rewind", &c.rewind, 0, 1},
         {"rewind_depth", &c.rewind_depth, 0, 3}, {"rewind_interval", &c.rewind_interval, 0, 4},
         {"ff_speed", &c.ff_speed, 2, 16}, {"dual", &c.dual, 0, 1}, {"dual_dup", &c.dual_dup, 0, 1},
+        {"mouse_aim", &c.mouse_aim, 0, 1}, {"mouse_aim_sensitivity", &c.mouse_aim_sensitivity, 25, 200},
+        {"mouse_left_action", &c.mouse_left_action, 0, 13},
+        {"mouse_right_action", &c.mouse_right_action, 0, 13},
+        {"mouse_middle_action", &c.mouse_middle_action, 0, 13},
         {"deadzone", &c.deadzone, 0, 50}, {"card1", &c.card1, 0, 1}, {"card2", &c.card2, 0, 1},
     };
 }
@@ -316,6 +325,26 @@ struct TomlDoc {
         if (t.rfind(key, 0) != 0) return false;
         const std::string rest = trim(t.substr(key.size()));
         return !rest.empty() && rest[0] == '=';
+    }
+    void set_root(const std::string& key, const std::string& val) {
+        size_t i=0;
+        for (; i<lines.size(); ++i) {
+            const auto t=trim(lines[i]);
+            if (!t.empty() && t[0]=='[') break;
+            if (is_key(t,key)) {
+                lines[i]=key+" = "+val;
+                return;
+            }
+        }
+        lines.insert(lines.begin()+static_cast<long>(i),key+" = "+val);
+    }
+    int root_integer(const std::string& key) const {
+        for (const auto& line:lines) {
+            const auto t=trim(line);
+            if (!t.empty() && t[0]=='[') break;
+            if (is_key(t,key)) return std::atoi(trim(t.substr(t.find('=')+1)).c_str());
+        }
+        return 0;
     }
     void set(const std::string& sec, const std::string& key, const std::string& val) {
         size_t hdr = lines.size();
@@ -528,7 +557,9 @@ static void load_hub() {
         for (auto& fld : g_fields)
             if (k == fld.name) { *fld.v = std::clamp(n, fld.lo, fld.hi); done = true; break; }
         if (done) continue;
-        if (k == "bios") set_buf(g_common.bios, v);
+        if (k == "mod_preferences_migrated") g_mod_preferences_migrated = n == 1;
+        else if (k == "boot_preferences_migrated") g_boot_preferences_migrated = n == 1;
+        else if (k == "bios") set_buf(g_common.bios, v);
         else if (k == "link_port" && n > 0 && n <= 65535) g_link_port = n;
         else if (k == "device_key") g_device_key = v;
         else if (k == "device") g_device = v.empty() ? "keyboard" : v;
@@ -560,6 +591,16 @@ static void load_hub() {
                     if (k == "path." + id + "." + std::to_string(i + 1)) set_buf(g_state[g].edit[i].data(), v);
             }
     }
+    if (!g_boot_preferences_migrated) {
+        // Old launcher files always echoed false for HLE, which the runtime
+        // deliberately ignored. Preserve the active game default on upgrade
+        // unless the profile already contained explicit format-2 settings.
+        TomlDoc current;
+        current.load(g_exe_dir / "settings.toml");
+        if (current.root_integer("settings_format") < 2)
+            g_common.bioshle = 1;
+        g_boot_preferences_migrated = true;
+    }
 }
 
 static const char* bind_name(SDL_Scancode sc) {
@@ -572,6 +613,8 @@ static void save_hub() {
     std::ofstream f(hub_ini(), std::ios::trunc);
     f << "device_key=" << g_device_key << "\n";
     f << "link_port=" << g_link_port << "\n";
+    f << "mod_preferences_migrated=" << g_mod_preferences_migrated << "\n";
+    f << "boot_preferences_migrated=" << g_boot_preferences_migrated << "\n";
     for (auto& fld : g_fields) f << fld.name << "=" << *fld.v << "\n";
     f << "bios=" << g_common.bios << "\nmemcard_dir=" << g_common.memcard_dir << "\ndevice=" << g_device << "\n";
     for (int i = 0; i < kKeyCount; ++i) f << "pad." << kKeys[i].key << "=" << g_padmap[i] << "\n";
@@ -630,10 +673,50 @@ static void load_mod_features() {
     if (!fs::exists(root)) root = g_exe_dir / "mods/bundled";
     if (!fs::exists(root)) root = g_root / "psxrecomp/mods/builtin/packages";
     g_mod_features = ModSettings::load(root, mod_state_path());
+    if (g_mod_preferences_migrated) return;
+
+    // Preferences that used to be written into settings.toml now belong to
+    // the built-in features. Preserve enabled mod configurations; otherwise
+    // carry the old launcher choices forward once.
+    auto enable = [](ModFeature& feature) {
+        feature.enabled = true;
+        feature.dirty = true;
+    };
+    auto set_option = [](ModFeature& feature, const char* id, const std::string& value) {
+        if (auto* option = feature.option(id); option && option->value != value) {
+            option->value = value;
+            option->dirty = feature.dirty = true;
+        }
+    };
+    const auto& c = g_common;
+    if (auto* f = find_feature("pgxp"); f && !f->enabled && (c.geometry || c.persp)) {
+        enable(*f);
+        set_option(*f, "geometry", tf(c.geometry));
+        set_option(*f, "perspective", tf(c.persp));
+    }
+    if (auto* f = find_feature("image-filtering"); f && !f->enabled &&
+            (c.texfilter != 1 || c.aa || c.fmv)) {
+        static const char* const texture[] = {"nearest", "bilinear", "xbr"};
+        static const char* const movie[] = {"nearest", "bilinear", "sharp", "bicubic"};
+        enable(*f);
+        set_option(*f, "texture_filtering", texture[c.texfilter]);
+        set_option(*f, "smoothing", c.aa ? "smooth" : "sharp");
+        set_option(*f, "fmv_filtering", movie[c.fmv]);
+    }
+    if (auto* f = find_feature("enhanced-audio"); f && !f->enabled && c.spuhq)
+        enable(*f);
+    if (auto* f = find_feature("rewind"); f && !f->enabled && c.rewind) {
+        enable(*f);
+        set_option(*f, "buffer", std::to_string(kRewindDepth[c.rewind_depth]));
+        set_option(*f, "interval", std::to_string(kRewindInterval[c.rewind_interval]));
+    }
 }
 
 static bool save_mod_features() {
-    if (ModSettings::save(mod_state_path(), g_mod_features)) return true;
+    if (ModSettings::save(mod_state_path(), g_mod_features)) {
+        if (!g_mod_features.empty()) g_mod_preferences_migrated = true;
+        return true;
+    }
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Mods",
         "Could not save mods/state.toml. Check the file and folder permissions.", nullptr);
     return false;
@@ -669,6 +752,9 @@ static void apply_to_game(int g) {
     d.load(path);
     const CommonSettings& c = g_common;
     char buf[32];
+    // Format 2 makes these explicitly chosen boot settings valid overrides.
+    if (d.root_integer("settings_format") < 2)
+        d.set_root("settings_format", "2");
 
     static const char* const kRenderer[] = {"\"software\"", "\"opengl\"", "\"vulkan\""};
     d.set("video", "renderer", kRenderer[c.renderer]);
@@ -686,41 +772,49 @@ static void apply_to_game(int g) {
     if (c.dynres_min < 8) d.set("video", "dynamic_resolution_min", std::to_string((c.dynres_min + 1) * 240));
     else d.set("video", "dynamic_resolution_min", quote(kResPresets[c.dynres_min - 8]));
     d.set("video", "vsync", c.vsync == 0 ? "\"immediate\"" : c.vsync == 2 ? "\"adaptive\"" : "\"on\"");
-    d.set("video", "texture_filtering",
-          c.texfilter == 2 ? "\"xbr\"" : c.texfilter == 1 ? "\"bilinear\"" : "\"nearest\"");
+    if (find_feature("image-filtering")) {
+        d.remove("video", "texture_filtering");
+        d.remove("video", "antialiasing");
+        d.remove("video", "fmv_filter");
+    }
     d.set("video", "texture_lod", quote(c.mipmap ? "mipmap" : "off"));
     d.set("video", "anisotropic_filtering", std::to_string(c.anisotropy));
-    d.set("video", "antialiasing", tf(c.aa));
-    static const char* const kFmv[] = {"\"nearest\"", "\"bilinear\"", "\"sharp\"", "\"bicubic\""};
-    d.set("video", "fmv_filter", kFmv[c.fmv]);
+    // The Image Filtering feature owns smoothing and FMV scaling.
     static const char* const kScreen[] = {"\"raw\"", "\"crt\"", "\"composite\"", "\"trinitron\""};
     d.set("video", "crt_filter", kScreen[c.screen]);
     d.set("video", "scanlines", tf(c.scanlines));
     std::snprintf(buf, sizeof(buf), "%.2f", c.scan_strength / 100.0);
     d.set("video", "scanline_strength", buf);
-    d.set("video", "frame_interpolation", tf(c.interp && !c.lock_30fps));
+    d.set("video", "frame_interpolation", tf(c.interp));
     std::snprintf(buf, sizeof(buf), "%.2f", c.fov / 100.0);
     d.set("video", "fov_scale", buf);
-    d.set("video", "geometry_correction", tf(c.geometry));
-    d.set("video", "perspective_texturing", tf(c.persp));
+    if (find_feature("pgxp")) {
+        // A legacy explicit false overrides the PGXP feature. Remove both
+        // old overrides so the shared mod options are authoritative.
+        d.remove("video", "geometry_correction");
+        d.remove("video", "perspective_texturing");
+    } else {
+        d.set("video", "geometry_correction", tf(c.geometry));
+        d.set("video", "perspective_texturing", tf(c.persp));
+    }
     d.set("video", "low_latency_input", tf(c.lowlat));
     // Keep the user's preference in launcher.ini when switching to another
     // backend. Write only the active pipeline to the selected game.
-    const bool threaded = c.renderer == 1 && (!c.interp || c.lock_30fps) && c.render_thread;
+    const bool threaded = c.renderer == 1 && c.render_thread;
     d.set("video", "render_thread", tf(threaded));
     d.set("video", "present_thread", tf(threaded && c.present_thread));
-    d.set("video", "frame_generation", tf(threaded && c.frame_gen && !c.lock_30fps));
+    d.set("video", "frame_generation", tf(false));
     d.set("video", "fast_boot", tf(c.fastboot));
     d.set("video", "auto_skip_fmv", tf(c.skipfmv));
     d.set("video", "bios_hle", tf(c.bioshle));
-    d.set("video", "rewind", tf(c.rewind));
-    d.set("video", "rewind_depth", std::to_string(kRewindDepth[c.rewind_depth]));
-    d.set("video", "rewind_interval", std::to_string(kRewindInterval[c.rewind_interval]));
+    d.remove("video", "rewind");
+    d.remove("video", "rewind_depth");
+    d.remove("video", "rewind_interval");
     d.set("audio", "enabled", tf(c.audio));
     d.set("audio", "volume", std::to_string(c.volume));
     d.set("hotkeys", "fast_forward_audio", tf(c.ff_audio));
-    d.set("audio", "spu_hq", tf(c.spuhq));
-    d.set("audio", "frequency", std::to_string(kRates[c.rate]));
+    d.remove("audio", "spu_hq");
+    d.remove("audio", "frequency");
     d.set("savestate", "slot", std::to_string(c.slot));
     d.set("hotkeys", "fast_forward_speed", std::to_string(std::min(c.ff_speed, 5)));
     for (int i = 0; i < kHotCount; ++i) d.set("hotkeys", kHotPadKey[i], std::to_string(g_hotpad[i]));
@@ -728,6 +822,11 @@ static void apply_to_game(int g) {
     d.set("controller", "dual_analog_buttons", tf(c.dual));
     d.set("controller", "dual_analog_duplicate_face", tf(c.dual && c.dual_dup));
     d.set("controller", "hard_lock", tf(c.hard_lock));
+    d.set("controller", "mouse_aim", tf(c.mouse_aim));
+    d.set("controller", "mouse_aim_sensitivity", std::to_string(c.mouse_aim_sensitivity));
+    d.set("controller", "mouse_left_action", std::to_string(c.mouse_left_action));
+    d.set("controller", "mouse_right_action", std::to_string(c.mouse_right_action));
+    d.set("controller", "mouse_middle_action", std::to_string(c.mouse_middle_action));
     const int dz = c.deadzone * 32767 / 100;
     d.set("controller", "p1_deadzone", std::to_string(dz));
     d.set("controller", "p2_deadzone", std::to_string(dz));
@@ -985,19 +1084,18 @@ static void panel_display(int selected) {
         combo_row("Camera distance", &c.camera_step, distances, 5,
                   "Experimental single-player chase camera. Try a different distance in Esc > Display during a mission.");
     }
-    static const char* const kTex[] = {"Nearest", "Bilinear", "xBR"};
-    combo_row("Texture filtering", &c.texfilter, kTex, 3,
-              "How textures are smoothed. Nearest keeps the original blocky look, Bilinear smooths, xBR sharpens edges.");
-    static const char* const kOff[] = {"Off", "On"};
+    if (auto* feature = find_feature("image-filtering")) {
+        mod_controls(*feature, true);
+        if (c.renderer != 1 && feature->enabled)
+            note("xBR filtering requires OpenGL. This renderer uses bilinear instead.");
+    } else note("Image Filtering requires the bundled mod.");
     ImGui::BeginDisabled(c.renderer == 0);
     check_row("Mipmap emulation", &c.mipmap,
               "OpenGL and Vulkan average distant texture details to reduce shimmering. Higher filtering levels cost more GPU time.");
     slider_row("Anisotropic filtering", &c.anisotropy, 1, 16, "%dx",
                "Sharpens textures at shallow angles. Enable mipmap emulation for original textures. HD packs use the GPU limit. 1x disables it.");
     ImGui::EndDisabled();
-    combo_row("Antialiasing", &c.aa, kOff, 2, "Smooths jagged polygon edges.");
-    static const char* const kFmv[] = {"Nearest", "Bilinear", "Sharp", "Bicubic"};
-    combo_row("FMV filtering", &c.fmv, kFmv, 4, "Scaling filter used for pre-rendered movies.");
+    // Smoothing and FMV filtering are available in Image Filtering above.
     ImGui::BeginDisabled(c.renderer == 0);
     check_row("Custom movies", &c.movies,
               "OpenGL and Vulkan play local MP4 or WebM videos in mods/<game>/replacement/fmv with FFmpeg. Original sound, timing and skips stay active. Disable Skip FMVs.");
@@ -1008,16 +1106,20 @@ static void panel_display(int selected) {
     check_row("Lock to 30 FPS", &c.lock_30fps,
               "Show 30 frames per second at normal speed. A 60 FPS replacement movie plays every other frame and keeps its original duration and sound.");
     ImGui::BeginDisabled(c.lock_30fps != 0);
-    check_row("Frame interpolation", &c.interp, "Blends frames for smoother motion on high refresh rate displays.");
+    check_row("Frame interpolation", &c.interp, "Unity blends consecutive frames at display refresh. Adds up to one frame of latency and is disabled by the 30 FPS cap.");
     ImGui::EndDisabled();
 }
 
 static void panel_graphics() {
     CommonSettings& c = g_common;
     heading("GFX", "GRAPHICS");
-    check_row("Geometry precision", &c.geometry,
-              "Removes the wobbling polygon vertices of the original hardware (PGXP) for steadier 3D models.");
-    check_row("Perspective textures", &c.persp, "Corrects the warped, swimming textures of the original hardware.");
+    if (auto* feature = find_feature("pgxp")) {
+        mod_controls(*feature, true);
+    } else {
+        check_row("Geometry precision", &c.geometry,
+                  "Removes the wobbling polygon vertices of the original hardware (PGXP) for steadier 3D models.");
+        check_row("Perspective textures", &c.persp, "Corrects the warped, swimming textures of the original hardware.");
+    }
     if (auto* feature = find_feature("crt-filter")) {
         mod_controls(*feature, true);
     } else {
@@ -1033,14 +1135,16 @@ static void panel_graphics() {
     ImGui::Spacing();
     heading("PIPE", "PIPELINE");
     check_row("Low latency input", &c.lowlat, "Reads the controller as late as possible to reduce input lag.");
-    const bool available = c.renderer == 1 && (!c.interp || c.lock_30fps);
-    if (!available) note("Threaded rendering requires OpenGL with frame interpolation off.");
+    const bool available = c.renderer == 1;
+    if (!available) note("Threaded rendering requires OpenGL.");
     ImGui::BeginDisabled(!available);
     check_row("Render thread", &c.render_thread, "Runs OpenGL on a separate CPU thread starting next launch.");
     ImGui::BeginDisabled(!c.render_thread);
     check_row("Present thread", &c.present_thread, "Presents frames on a separate thread. Applies next launch.");
-    ImGui::BeginDisabled(c.lock_30fps != 0);
-    check_row("Frame generation", &c.frame_gen, "Generates extra frames for smoother motion. Experimental.");
+    ImGui::BeginDisabled();
+    int unavailable_frame_generation = 0;
+    check_row("Frame generation", &unavailable_frame_generation,
+              "The legacy frame generation renderer has been retired. Frame interpolation is available in Display.");
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::EndDisabled();
@@ -1049,18 +1153,14 @@ static void panel_graphics() {
 static void panel_audio() {
     CommonSettings& c = g_common;
     heading("AUD", "AUDIO");
-    char rate[4][16];
-    const char* rates[4];
-    for (int i = 0; i < 4; ++i) {
-        std::snprintf(rate[i], sizeof(rate[i]), "%d Hz", kRates[i]);
-        rates[i] = rate[i];
-    }
-    combo_row("Sample rate", &c.rate, rates, 4, "Audio output frequency. 44100 Hz is the PlayStation's native rate.");
+    note("Audio output runs at the PlayStation's native 44100 Hz.");
     check_row("Audio", &c.audio, "Turns all sound on or off.");
     check_row("Audio during fast-forward", &c.ff_audio,
               "Controls accelerated audio output. The game still advances its audio hardware.");
     stepper_row("Volume", &c.volume, 0, 100, 5, "Master volume.");
-    check_row("High-quality SPU", &c.spuhq, "Uses floating-point sound processing for cleaner audio.");
+    if (auto* feature = find_feature("enhanced-audio"))
+        mod_controls(*feature, true);
+    else note("High-quality SPU requires the bundled Enhanced Audio mod.");
 }
 
 static void panel_system() {
@@ -1085,13 +1185,9 @@ static void panel_saves() {
     check_row("Card 2", &c.card2, "Inserts memory card 2.");
     ImGui::Spacing();
     heading("REW", "REWIND");
-    check_row("Rewind", &c.rewind, "Keeps a rolling history so you can rewind gameplay. Uses extra memory.");
-    char depth[4][16], interval[5][16];
-    const char *d[4], *iv[5];
-    for (int i = 0; i < 4; ++i) { std::snprintf(depth[i], sizeof(depth[i]), "%d", kRewindDepth[i]); d[i] = depth[i]; }
-    for (int i = 0; i < 5; ++i) { std::snprintf(interval[i], sizeof(interval[i]), "%d frames", kRewindInterval[i]); iv[i] = interval[i]; }
-    combo_row("Rewind depth", &c.rewind_depth, d, 4, "How many snapshots are kept. More means a longer rewind.");
-    combo_row("Rewind interval", &c.rewind_interval, iv, 5, "Frames between snapshots. Smaller is smoother but uses more memory.");
+    if (auto* feature = find_feature("rewind"))
+        mod_controls(*feature, true);
+    else note("Rewind requires the bundled Rewind mod.");
     slider_row("Fast forward speed", &c.ff_speed, 2, 16, "%dx", "Speed while the fast-forward hotkey is used.");
 }
 
@@ -1158,6 +1254,17 @@ static void panel_device() {
     if (c.dual)
         check_row("Duplicate face on shoulders", &c.dual_dup,
                   "Also presses L1 = Triangle, R1 = Cross, L2 = Circle, R2 = Square while dual analog is on.");
+    check_row("Mouse aiming", &c.mouse_aim,
+              "Move the mouse during combat to turn and aim vertically. Menus release the pointer.");
+    if (c.mouse_aim) {
+        slider_row("Mouse aim sensitivity", &c.mouse_aim_sensitivity, 25, 200, "%d%%",
+                   "Adjust mouse response. Enable Proportional sticks for variable-speed turning where supported.");
+        static const char* const actions[] = {"Disabled", "Move forward", "Move backward", "Turn left", "Turn right", "Change weapon", "Boost", "Fire", "Energy blade", "Strafe left", "Look up", "Strafe right", "Look down", "Target Assist"};
+        combo_row("Left mouse button", &c.mouse_left_action, actions, 14);
+        combo_row("Right mouse button", &c.mouse_right_action, actions, 14);
+        combo_row("Middle mouse button", &c.mouse_middle_action, actions, 14,
+                  "Target Assist toggles a target lock only when that feature is enabled.");
+    }
     slider_row("Stick deadzone", &c.deadzone, 0, 50, "%d%%",
                "How far a stick must move before it registers. Raise it if the stick drifts.");
     ImGui::Spacing();
@@ -2111,8 +2218,8 @@ int main(int argc, char** argv) {
             if (ImGui::Button("Quit")) running = false;
             ImGui::SameLine();
             if (ImGui::Button(single_title ? "Save settings" : "Sync settings to games")) {
-                save_hub();
                 const bool saved = save_mod_features();
+                save_hub();
                 apply_settings();
                 if (saved) g_synced_until = SDL_GetTicks() / 1000.0 + 3.0;
             }
@@ -2179,8 +2286,8 @@ int main(int argc, char** argv) {
 #ifdef AC1_RETROACHIEVEMENTS
     Achievements::shutdown();
 #endif
-    save_hub();
     save_mod_features();
+    save_hub();
     apply_settings();
 
 #if defined(__linux__) || defined(_WIN32)

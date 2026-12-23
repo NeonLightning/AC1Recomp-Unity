@@ -18,7 +18,7 @@ extern "C" __declspec(dllexport) AC1Channel *ac_channel() { return channel; }
 extern "C" __declspec(dllexport) int ac_exchange(const unsigned char *packet,int bank,int mesh) {
     if (!channel || !game || unsigned(bank)>1) return -2;
     static unsigned char previous[14]={};
-    if (memcmp(previous,packet,13) || packet[13]) {
+    if (memcmp(previous,packet,13) || packet[13] || ac_relative_motion(packet)) {
         unsigned head=__atomic_load_n(&channel->head,__ATOMIC_RELAXED);
         if (head-__atomic_load_n(&channel->tail,__ATOMIC_ACQUIRE)<AC1_QUEUE_SIZE) {
             memcpy(channel->input[head%AC1_QUEUE_SIZE],packet,14);

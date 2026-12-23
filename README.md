@@ -1,6 +1,6 @@
-# AC1Recomp-Unity · 0.3.2 Unity preview
+# AC1Recomp-Unity · 0.3.3 Unity preview
 
-[**Download the 0.3.2 Unity test packages**](https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/0.3.2)
+[**Download the 0.3.3 Unity test packages**](https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/0.3.3)
 
 This experimental build combines [AC1Recomp 0.2.18](https://github.com/NeonLightning/AC1Recomp) with the AC1Unity player.
 **Use a separate installation and profile.** The application ID, RecompLauncher identity and AppImage update feed still point to AC1Recomp. Use this repository’s Releases page for Unity test updates.
@@ -127,6 +127,21 @@ For **Armored Core US 1.0 and 1.1**, choose **Video → Display → Camera dista
 
 In a single-player mission or AC Test, open **Esc → Display → Camera distance** and resume to see the change. In-game changes last for the session. The launcher sets the default for your next launch.
 
+### Mouse aiming
+
+In **Controls → Scheme**, enable **Mouse aiming** and adjust **Mouse aim sensitivity**. The mouse controls turn and pitch continuously during single-player combat. It releases the pointer in title screens, replays, the pause menu and when the window loses focus.
+
+| Mouse input | Default action |
+| --- | --- |
+| Movement | Turn and look up/down |
+| Left button | Fire |
+| Right button | Change weapon |
+| Middle button | Target Assist lock/unlock (when enabled) |
+
+Use the three mouse button dropdowns in **Controls → Scheme** to assign any of the game’s twelve pad actions, Target Assist or Disabled. Mouse buttons follow the game's own button assignments. Keyboard and controller bindings remain available. With **Dual analog buttons → Proportional sticks** enabled, supported missions scale the turning and pitch speed with mouse movement. Target Assist takes over while locked, and moving the mouse can switch targets. Target Assist remains optional. Enabling it pauses RetroAchievements for the entire session.
+
+Mouse aiming and remapping were tested in AC1 combat on Linux OpenGL, Linux Vulkan and Windows under Wine. The other four US discs were boot-tested with mouse mode enabled. Combat across Project Phantasma and Master of Arena and native Windows gameplay still need testing.
+
 ### Proportional sticks (experimental)
 
 In **Controls → Scheme**, select a controller and enable **Dual analog buttons**, then **Proportional sticks**. In single-player missions and AC Test, push the left stick partway to walk or strafe more slowly. Use the right stick for finer turns and vertical aim. Full travel keeps the AC’s normal speed limits.
@@ -174,7 +189,9 @@ If a text box closes early, the Japanese line can finish at its original speed. 
 
 ### Graphics
 
-**Video** and **Mods** share the same graphics settings.
+The **Display** and **Graphics** panels under **Video** share built-in graphics settings with **Mods**. PGXP Precision, Image Filtering, Enhanced Audio and Rewind use one configuration in `mods/state.toml`. Older launcher preferences are migrated when the updated launcher is opened and saved. Use the feature's controls in either panel to edit the shared setting. Fast boot and HLE BIOS now save in settings format 2, preserving the HLE default for older profiles. Enhanced Audio controls the SPU's higher-precision mix. The output sample rate is fixed at 44.1 kHz. The retired legacy Frame generation control is disabled.
+
+**Frame interpolation** blends consecutive frames through Unity at display refresh on OpenGL and Vulkan. It adds up to one frame of presentation latency. The 30 FPS cap temporarily disables the blend while preserving your preference. xBR texture filtering requires OpenGL. Vulkan and Software use bilinear filtering for that choice.
 
 Enable **Video → Lock to 30 FPS** for a steady 30 FPS picture at normal game speed. You can also set it in **Mods → Custom FMVs** or toggle it for the current session under **Display** in the in-game menu. The game still processes input and audio at its usual rate.
 

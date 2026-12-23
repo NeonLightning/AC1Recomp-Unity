@@ -14,7 +14,7 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 
 RecompLauncher support starts with 0.2.2. The standalone launcher remains available.
 
-Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The 0.3.2 Linux tarball and AppImage include the build tools. The tarball launcher and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
+Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The 0.3.3 Linux tarball and AppImage include the build tools. The tarball launcher and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
 
 RecompLauncher installs the bundled mods during setup. The **Bundled mods** settings pass optional launch arguments. The runtime applies them through its package manager. Use **Open Mods Folder** for local packages under `mods/packages`. The native RecompLauncher Mods tab requires a compatible Thunderstore or GameBanana listing.
 
@@ -29,6 +29,23 @@ export RECOMPLAUNCHER=1 RECOMPLAUNCHER_DATA="$PWD/recompdata"
 ```
 
 For Project Phantasma use `--acpp=...` and `--title=project-phantasma`. For Master of Arena use `--moa1=...` and `--moa2=...` together and launch with `--title=master-of-arena`.
+
+### Unity presentation and mouse preferences
+
+RecompLauncher writes the shared `settings.toml`. The following values apply to all three titles when launched through Unity.
+
+| Key | Type and values |
+| --- | --- |
+| `video.frame_interpolation` | Boolean, consecutive-frame blending |
+| `controller.mouse_aim` | Boolean, enables mouse movement during combat |
+| `controller.mouse_aim_sensitivity` | Integer, 25–200 percent, default 100 |
+| `controller.mouse_left_action` | Integer, default 7 (fire) |
+| `controller.mouse_right_action` | Integer, default 5 (change weapon) |
+| `controller.mouse_middle_action` | Integer, default 13 (Target Assist) |
+
+Mouse action IDs are 0 Disabled, 1 Move forward, 2 Move backward, 3 Turn left, 4 Turn right, 5 Change weapon, 6 Boost, 7 Fire, 8 Energy blade, 9 Strafe left, 10 Look up, 11 Strafe right, 12 Look down and 13 Target Assist. Target Assist must be enabled separately. Mouse mode is optional and the pointer is available outside single-player combat.
+
+Use the launcher’s shared mod controls for PGXP Precision, Image Filtering, Enhanced Audio and Rewind. They read and write `mods/state.toml`. The launcher migrates older enabled preferences and removes deprecated conflicting keys on save. Fast boot and HLE BIOS choices use the top-level `settings_format = 2`. The 30 FPS cap temporarily suppresses Unity's frame blending without clearing the interpolation preference.
 
 ---
 

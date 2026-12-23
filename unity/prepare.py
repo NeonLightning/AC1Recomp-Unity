@@ -369,9 +369,106 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
         return 0;
     memcpy(dst,buf,MEMCARD_SECTOR_SIZE);""")
 
+    if src.name=='pgxp_session.cpp':
+        change('    const PSXPgxpSessionArm arm = psx_pgxp_session_resolve(&in);',
+               """    // The Unity launcher exposes one canonical PGXP feature. Old
+    // settings files may still hold explicit false values from the old hub.
+    if (in.mod_enabled && std::getenv("AC1_UNITY_RENDER_CHILD")) {
+        in.player_geometry_set=0;
+        in.player_texture_set=0;
+    }
+    const PSXPgxpSessionArm arm = psx_pgxp_session_resolve(&in);""")
     if src.name=='main.cpp':
         change('SDL_Window* sdl_window = nullptr;', 'SDL_Window* sdl_window = nullptr;\n#include "input.inc"')
+        # Keep the player's Unity presentation preference when the generic
+        # runtime settings dialog saves. The legacy native blender stays off.
+        change('static int           g_frame_interpolation = 0; /* retired legacy presentation */',
+               'static int           g_frame_interpolation = 0; /* retired legacy presentation */\nstatic bool unity_interpolation_preference=false;')
+        change('            g_frame_interpolation_fps = gc.runtime.video_frame_interpolation_fps;',
+               '            unity_interpolation_preference=gc.runtime.video_frame_interpolation;\n            g_frame_interpolation_fps = gc.runtime.video_frame_interpolation_fps;')
+        change('        if (us.has_frame_interpolation)\n            g_frame_interpolation = 0; /* retired legacy presentation */',
+               '        if (us.has_frame_interpolation) unity_interpolation_preference=us.frame_interpolation;')
+        change('seed.frame_interpolation = (g_frame_interpolation != 0);',
+               'seed.frame_interpolation = unity_interpolation_preference;')
+        change('                g_frame_interpolation_fps = seed.frame_interpolation_fps;',
+               '                unity_interpolation_preference=seed.frame_interpolation;\n                g_frame_interpolation_fps = seed.frame_interpolation_fps;')
+        change('ls.frame_interp = g_mod_owned_baseline.captured ? g_mod_owned_baseline.values.frame_interpolation : g_frame_interpolation;',
+               'ls.frame_interp = unity_interpolation_preference;')
+        change('            g_frame_interpolation_fps = ls.frame_interp_fps;',
+               '            unity_interpolation_preference=ls.frame_interp!=0;\n            g_frame_interpolation_fps = ls.frame_interp_fps;')
         change('SDL_PollEvent(&ev)', 'ac_poll(&ev)')
+        change('        if (host_pad_layer(&host_word, host_st, &host_lt, &host_rt))\n            return capture_host_layer_pad(out, host_word, host_st, guarded,\n                                          host_view);',
+               """        if (host_pad_layer(&host_word, host_st, &host_lt, &host_rt)) {
+            if (!host_view) ac_set_combat(false);
+            return capture_host_layer_pad(out, host_word, host_st, guarded,host_view);
+        }""")
+        change('    if ((p.kind == 0 && !dev_here) || p.kind == 3 || p.kind == 4) return 0;',
+               """    if ((p.kind == 0 && !dev_here) || p.kind == 3 || p.kind == 4) {
+        if (!s && !host_view) ac_set_combat(false);
+        return 0;
+    }""")
+        change('    if (guarded) {\n        out->buttons = 0xFFFFu;\n        out->lx = out->ly = out->rx = out->ry = 0x80u;\n        if(frame_type==SIO_PAD_NEGCON)',
+               """    // Report actual local combat control to Unity. The cursor stays
+    // free in title screens, replays, paused menus and Link VS.
+    const AcHardLock::Layout* mouse_layout=nullptr;
+    if (!s && !host_view && ac_io) {
+        if (!guarded && !eff_analog && !p.steering_wheel && ac_hard_lock.profile &&
+            g_psx_ram && !sio1_link_active && !psx_netplay_active()) {
+            for (int i=0;i<ac_hard_lock.profile->count;++i) {
+                const auto& l=*ac_hard_lock.profile->layouts[i];
+                if (AcHardLock::Session::overlay_valid(l,g_psx_ram) &&
+                    AcHardLock::Session::is_p1_active(l,g_psx_ram) &&
+                    (!l.replay_flag || !g_psx_ram[l.replay_flag]) &&
+                    AcHardLock::Session::u16(g_psx_ram,l.actor_base+l.off.actor_ap)) {
+                    mouse_layout=&l;
+                    break;
+                }
+            }
+        }
+        ac_set_combat(mouse_layout!=nullptr);
+    }
+    if (guarded) {
+        out->buttons = 0xFFFFu;
+        out->lx = out->ly = out->rx = out->ry = 0x80u;
+        if(frame_type==SIO_PAD_NEGCON)""")
+        change('        btn &= dev_all_controllers_buttons(suppress_stick);', """        btn &= dev_all_controllers_buttons(suppress_stick);
+    if (mouse_layout && ac_relative_aim) {
+        // The game stores active-high button masks in the reverse byte order
+        // of the SIO pad word. Use its own control assignments.
+        const auto binding=[&](int action) -> uint16_t {
+            if (action<1 || action>12) return 0;
+            uint16_t value=AcHardLock::Session::u16(g_psx_ram,
+                mouse_layout->state+mouse_layout->off.bindings+2*(action-1));
+            return uint16_t((value>>8)|(value<<8));
+        };
+        const int actions[]={g_player_mouse_left_action,g_player_mouse_right_action,
+                             g_player_mouse_middle_action};
+        const int bits[]={1,2,32};
+        for (int i=0;i<3;++i) {
+            // Weapon switching is a press, while firing and other actions
+            // may be held. Preserve clicks that cross two input polls.
+            const bool clicked=SDL_GetTicks()<ac_aim_click_until[i];
+            const bool pressed=clicked || (actions[i]!=5 && (ac_aim_buttons&bits[i]));
+            if (pressed) btn &= ~binding(actions[i]);
+        }
+        if (!ac_hard_lock.is_locked() && SDL_GetTicks()-ac_aim_time<=40) {
+            const uint16_t yaw=binding(3)|binding(4), pitch=binding(10)|binding(12);
+            if (ac_aim_x && (btn&yaw)==yaw) {
+                btn &= ~binding(ac_aim_x<0 ? 3 : 4);
+                if (ac_native_analog) ac_axes.yaw=AcAnalog::Sticks::response(std::min(127,std::abs(ac_aim_x)*8));
+            }
+            if (ac_aim_y && (btn&pitch)==pitch) {
+                btn &= ~binding(ac_aim_y<0 ? 10 : 12);
+                if (ac_native_analog) ac_axes.pitch=AcAnalog::Sticks::response(std::min(127,std::abs(ac_aim_y)*8));
+            }
+        }
+    }""")
+        change('if (ev.button.button == SDL_BUTTON_MIDDLE &&',
+               """if (((ac_relative_aim && ac_combat_active) ?
+                     ((ev.button.button==SDL_BUTTON_LEFT && g_player_mouse_left_action==13) ||
+                      (ev.button.button==SDL_BUTTON_RIGHT && g_player_mouse_right_action==13) ||
+                      (ev.button.button==SDL_BUTTON_MIDDLE && g_player_mouse_middle_action==13)) :
+                     ev.button.button==SDL_BUTTON_MIDDLE) &&""")
         change('static bool host_hotkey_input_focused(void) {','static bool host_hotkey_input_focused(void) {\n    if(ac_io) return ac_active;')
         change('    sdl_window = SDL_CreateWindow(', '''    ac_attach();
     if (ac_io) {
@@ -419,7 +516,7 @@ def prepare(source,windows=False):
     runtime=source/'psxrecomp/runtime/src'
     ui=source/'recomp-ui/src'
     for name in ('debug_server.c','mod_runtime.cpp','main.cpp','gpu_vk_renderer.c','gpu_gl_renderer.c','savestate.c',
-                 'autocompile.c','psx_cycles.c','interrupts.c','memcard.c'):
+                 'autocompile.c','psx_cycles.c','interrupts.c','memcard.c','pgxp_session.cpp'):
         patch(source,runtime/name,windows)
     for name in ('psx_menu_provider.cpp','psx_menu_provider_imgui.cpp'):
         patch(source,ui/'consoles/psx'/name,windows)

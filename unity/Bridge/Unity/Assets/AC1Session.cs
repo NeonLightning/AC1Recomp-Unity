@@ -15,6 +15,18 @@ public sealed class AC1Session : IDisposable
     bool active = true;
     public volatile string Transport;
     public volatile bool WantMesh;
+    // Mirrors AC1Channel in offscreen.h. Both transports share the same layout.
+    const int SceneBytes = 24 + 1024*512*2 + 49152*24*4;
+    const int CombatOffset = 2*Bytes + 4 + 2*SceneBytes + 8 + 128*14;
+    public bool CombatActive {
+        get {
+            lock (gate) {
+                return shared!=IntPtr.Zero &&
+                       (Transport=="shared memory" || Transport=="Windows shared memory") &&
+                       Marshal.ReadInt32(shared,CombatOffset)!=0;
+            }
+        }
+    }
     readonly Process host;
     int child, channel=-1;
     [DllImport("libc")] static extern int close(int fd);
@@ -59,8 +71,11 @@ public sealed class AC1Session : IDisposable
     public volatile bool Exited;
     ulong held, pressed;
     int pointerX, pointerY, clicks, heldMouse, scroll;
+    int mouseDeltaX,mouseDeltaY;
+    bool relativePointer;
 
-    public void SetInput(ulong keys, int x, int y, int mouse, int wheel, bool focused = true)
+    public void SetInput(ulong keys, int x, int y, int mouse, int wheel, bool focused = true,
+                         bool relative = false,int dx = 0,int dy = 0)
     {
         lock (gate) {
             active = focused;
@@ -69,6 +84,11 @@ public sealed class AC1Session : IDisposable
             held = keys;
             pointerX = x;
             pointerY = y;
+            relativePointer=focused && relative;
+            if (relativePointer) {
+                mouseDeltaX=Math.Clamp(mouseDeltaX+dx,-16384,16383);
+                mouseDeltaY=Math.Clamp(mouseDeltaY+dy,-32768,32767);
+            } else mouseDeltaX=mouseDeltaY=0;
             clicks |= mouse & ~heldMouse;
             heldMouse = mouse;
             scroll += wheel;
@@ -81,10 +101,15 @@ public sealed class AC1Session : IDisposable
         lock (gate) {
             ulong keys = held | pressed;
             for (int i = 0; i < 8; i++) packet[i] = (byte)(keys >> (8*i));
-            packet[8] = (byte)pointerX;
-            packet[9] = (byte)(pointerX >> 8);
-            packet[10] = (byte)pointerY;
-            packet[11] = (byte)(pointerY >> 8);
+            // Absolute coordinates fit in 10 bits. The high bit of X
+            // identifies signed relative deltas without enlarging the packet.
+            int x=relativePointer ? 0x8000|(mouseDeltaX&0x7fff) : pointerX;
+            int y=relativePointer ? mouseDeltaY : pointerY;
+            packet[8] = (byte)x;
+            packet[9] = (byte)(x >> 8);
+            packet[10] = (byte)y;
+            packet[11] = (byte)(y >> 8);
+            mouseDeltaX=mouseDeltaY=0;
             packet[12] = (byte)(heldMouse | clicks | (active ? 0 : 64));
             packet[13] = (byte)Math.Sign(scroll);
             scroll -= Math.Sign(scroll);

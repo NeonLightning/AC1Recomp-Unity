@@ -1128,6 +1128,11 @@ extern "C" int ac_menu_movies_enabled(void) { return ac_movies_on.load(); }
 // -1 hides this control on unsupported discs and in multiplayer.
 static std::atomic<int> ac_hard_lock_setting{-1};
 static std::atomic<int> g_ovl_sess_hard_lock{-1};
+// Action indices are the game's configurable twelve pad actions, plus
+// zero (disabled) and thirteen (Target Assist).
+static int g_player_mouse_left_action=7;
+static int g_player_mouse_right_action=5;
+static int g_player_mouse_middle_action=13;
 static bool ac_hard_lock_user_pref = false;
 static AcHardLock::Session ac_hard_lock;
 static AcHardLock::HostControls ac_hard_lock_input;

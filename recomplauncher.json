@@ -214,6 +214,9 @@
   "config": [
     {
       "format": "toml",
+      "ensure": {
+        "settings_format": "2"
+      },
       "file": [
         {
           "path": "{data}/settings.toml"
@@ -307,6 +310,29 @@
       }
     },
     {
+      "id": "frame_interpolation",
+      "label": "Frame interpolation",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video.frame_interpolation": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video.frame_interpolation": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video.frame_interpolation": "false"
+      },
+      "help": "Blend consecutive frames in Unity. Adds up to one frame of presentation latency."
+    },
+    {
       "id": "renderer",
       "label": "Renderer",
       "group": "Display",
@@ -366,18 +392,21 @@
         {
           "label": "Off",
           "set": {
-            "video.fast_boot": "false"
+            "video.fast_boot": "false",
+            "settings_format": "2"
           }
         },
         {
           "label": "On",
           "set": {
-            "video.fast_boot": "true"
+            "video.fast_boot": "true",
+            "settings_format": "2"
           }
         }
       ],
       "defaults": {
-        "video.fast_boot": "false"
+        "video.fast_boot": "false",
+        "settings_format": "2"
       }
     },
     {
@@ -541,6 +570,338 @@
       ],
       "defaults": {
         "hotkeys.fast_forward_audio": "true"
+      }
+    },
+    {
+      "id": "mouse_aim",
+      "label": "Mouse aiming",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "controller.mouse_aim": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "controller.mouse_aim": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_aim": "false"
+      },
+      "help": "Move the mouse to turn and aim during combat. The pointer is released in menus."
+    },
+    {
+      "id": "mouse_aim_sensitivity",
+      "label": "Mouse aim sensitivity (%)",
+      "group": "Controls",
+      "defaults": {
+        "controller.mouse_aim_sensitivity": "100"
+      },
+      "slider": {
+        "key": "controller.mouse_aim_sensitivity",
+        "min": 25,
+        "max": 200,
+        "step": 5,
+        "format": "%.0f"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
+      }
+    },
+    {
+      "id": "mouse_left_action",
+      "label": "Left mouse button",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Disabled",
+          "set": {
+            "controller.mouse_left_action": "0"
+          }
+        },
+        {
+          "label": "Move forward",
+          "set": {
+            "controller.mouse_left_action": "1"
+          }
+        },
+        {
+          "label": "Move backward",
+          "set": {
+            "controller.mouse_left_action": "2"
+          }
+        },
+        {
+          "label": "Turn left",
+          "set": {
+            "controller.mouse_left_action": "3"
+          }
+        },
+        {
+          "label": "Turn right",
+          "set": {
+            "controller.mouse_left_action": "4"
+          }
+        },
+        {
+          "label": "Change weapon",
+          "set": {
+            "controller.mouse_left_action": "5"
+          }
+        },
+        {
+          "label": "Boost",
+          "set": {
+            "controller.mouse_left_action": "6"
+          }
+        },
+        {
+          "label": "Fire",
+          "set": {
+            "controller.mouse_left_action": "7"
+          }
+        },
+        {
+          "label": "Energy blade",
+          "set": {
+            "controller.mouse_left_action": "8"
+          }
+        },
+        {
+          "label": "Strafe left",
+          "set": {
+            "controller.mouse_left_action": "9"
+          }
+        },
+        {
+          "label": "Look up",
+          "set": {
+            "controller.mouse_left_action": "10"
+          }
+        },
+        {
+          "label": "Strafe right",
+          "set": {
+            "controller.mouse_left_action": "11"
+          }
+        },
+        {
+          "label": "Look down",
+          "set": {
+            "controller.mouse_left_action": "12"
+          }
+        },
+        {
+          "label": "Target Assist",
+          "set": {
+            "controller.mouse_left_action": "13"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_left_action": "7"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
+      }
+    },
+    {
+      "id": "mouse_right_action",
+      "label": "Right mouse button",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Disabled",
+          "set": {
+            "controller.mouse_right_action": "0"
+          }
+        },
+        {
+          "label": "Move forward",
+          "set": {
+            "controller.mouse_right_action": "1"
+          }
+        },
+        {
+          "label": "Move backward",
+          "set": {
+            "controller.mouse_right_action": "2"
+          }
+        },
+        {
+          "label": "Turn left",
+          "set": {
+            "controller.mouse_right_action": "3"
+          }
+        },
+        {
+          "label": "Turn right",
+          "set": {
+            "controller.mouse_right_action": "4"
+          }
+        },
+        {
+          "label": "Change weapon",
+          "set": {
+            "controller.mouse_right_action": "5"
+          }
+        },
+        {
+          "label": "Boost",
+          "set": {
+            "controller.mouse_right_action": "6"
+          }
+        },
+        {
+          "label": "Fire",
+          "set": {
+            "controller.mouse_right_action": "7"
+          }
+        },
+        {
+          "label": "Energy blade",
+          "set": {
+            "controller.mouse_right_action": "8"
+          }
+        },
+        {
+          "label": "Strafe left",
+          "set": {
+            "controller.mouse_right_action": "9"
+          }
+        },
+        {
+          "label": "Look up",
+          "set": {
+            "controller.mouse_right_action": "10"
+          }
+        },
+        {
+          "label": "Strafe right",
+          "set": {
+            "controller.mouse_right_action": "11"
+          }
+        },
+        {
+          "label": "Look down",
+          "set": {
+            "controller.mouse_right_action": "12"
+          }
+        },
+        {
+          "label": "Target Assist",
+          "set": {
+            "controller.mouse_right_action": "13"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_right_action": "5"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
+      }
+    },
+    {
+      "id": "mouse_middle_action",
+      "label": "Middle mouse button",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Disabled",
+          "set": {
+            "controller.mouse_middle_action": "0"
+          }
+        },
+        {
+          "label": "Move forward",
+          "set": {
+            "controller.mouse_middle_action": "1"
+          }
+        },
+        {
+          "label": "Move backward",
+          "set": {
+            "controller.mouse_middle_action": "2"
+          }
+        },
+        {
+          "label": "Turn left",
+          "set": {
+            "controller.mouse_middle_action": "3"
+          }
+        },
+        {
+          "label": "Turn right",
+          "set": {
+            "controller.mouse_middle_action": "4"
+          }
+        },
+        {
+          "label": "Change weapon",
+          "set": {
+            "controller.mouse_middle_action": "5"
+          }
+        },
+        {
+          "label": "Boost",
+          "set": {
+            "controller.mouse_middle_action": "6"
+          }
+        },
+        {
+          "label": "Fire",
+          "set": {
+            "controller.mouse_middle_action": "7"
+          }
+        },
+        {
+          "label": "Energy blade",
+          "set": {
+            "controller.mouse_middle_action": "8"
+          }
+        },
+        {
+          "label": "Strafe left",
+          "set": {
+            "controller.mouse_middle_action": "9"
+          }
+        },
+        {
+          "label": "Look up",
+          "set": {
+            "controller.mouse_middle_action": "10"
+          }
+        },
+        {
+          "label": "Strafe right",
+          "set": {
+            "controller.mouse_middle_action": "11"
+          }
+        },
+        {
+          "label": "Look down",
+          "set": {
+            "controller.mouse_middle_action": "12"
+          }
+        },
+        {
+          "label": "Target Assist",
+          "set": {
+            "controller.mouse_middle_action": "13"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_middle_action": "13"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
       }
     },
     {

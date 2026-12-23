@@ -17,11 +17,25 @@ typedef struct {
     AC1Scene scene[2];
 } AC1Frames;
 #define AC1_QUEUE_SIZE 128
+static inline int ac_relative_pointer(const unsigned char *packet) {
+    return (packet[9] & 0x80) != 0;
+}
+static inline int ac_relative_motion(const unsigned char *packet) {
+    return ac_relative_pointer(packet) &&
+           (packet[8] || (packet[9] & 0x7f) || packet[10] || packet[11]);
+}
 typedef struct {
     AC1Frames frames;
     unsigned int head,tail;
     unsigned char input[AC1_QUEUE_SIZE][14];
+    int combat; // Native player is accepting combat pad input.
 } AC1Channel;
+#ifdef __cplusplus
+#include <stddef.h>
+static_assert(offsetof(AC1Channel,combat)==2*AC1_BYTES+4+
+    2*(24+AC1_VRAM_BYTES+AC1_MAX_VERTS*24*4)+8+AC1_QUEUE_SIZE*14,
+    "Unity combat state offset must match AC1Session.cs");
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
