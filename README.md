@@ -24,6 +24,8 @@ Bring your own US disc images. The launcher builds each game on your computer du
 
 Use the ZIP or tarball with RecompLauncher. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. Preserve hard links when extracting the Linux tarball to save disk space.
 
+**Windows and Wine** — Keep the install and data folders close to the drive root. If setup reports `Filename longer than 260 characters`, shorten the path to the build cache by using a shorter data folder, then run setup again. For example, use `C:\AC1` for the installation and `C:\ACData` for a separate RecompLauncher data folder.
+
 [Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.4/SHA256SUMS)
 
 **AppImage updates** — The shared feed currently serves AC1Recomp releases. Download Unity preview updates from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases). Normal startup works offline.
