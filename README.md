@@ -80,7 +80,7 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 
 ### Vulkan
 
-**Vulkan is the recommended renderer.** Select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Disable bezel artwork first because that mod switches the renderer to OpenGL. Vulkan supports custom movies, mipmap emulation and anisotropic filtering. The scaling filter for original movies still requires OpenGL.
+**Vulkan is the recommended renderer.** Select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Vulkan supports bezel artwork, custom movies, mipmap emulation and anisotropic filtering. The scaling filter for original movies still requires OpenGL.
 
 ### Camera distance
 
@@ -158,7 +158,7 @@ Enable **Video → Lock to 30 FPS** for a steady 30 FPS picture at normal game s
 
 - **Internal Resolution** defaults to **4x**. Pick a scale or choose **Auto**. Turning it off returns to native resolution.
 - **CRT Filter** needs a **Screen model** such as **CRT** or **Trinitron** for a visible change. For scanlines, set **Scanlines** to **On** and adjust **Scanline strength**.
-- **Bezel Artwork** fills the side margins when playing in 4:3 on a widescreen display with OpenGL. Choose **Raven**, **Eclipse** or **Crown**, or use **Selected file...** at the bottom of the dropdown to browse for your own image. The preview below the dropdown shows the 4:3 game area. The same bezel applies to all three games and stays visible during movies with side margins. Full-width video covers the artwork.
+- **Bezel Artwork** draws artwork around the fitted game image through Unity with Vulkan or OpenGL. Enable it under **Mods → Bezel Artwork** and use a PNG or JPEG for custom artwork. Choose **Raven**, **Eclipse** or **Crown**, or use **Selected file...** at the bottom of the dropdown to browse for your own image. The preview below the dropdown shows the 4:3 game area. The same bezel selection applies to all three games. The visible margins depend on the fitted image and movie aspect ratio.
 
 Under **Video**, choose **Internal Resolution** to sharpen 3D graphics without resizing the window. Software, OpenGL and Vulkan accept 1× through 12×. The actual scale depends on GPU limits and memory. Start at 4× and try 8× if gameplay stays smooth. Restart after changing Vulkan or Software resolution. High scales can be especially slow in Software mode.
 
@@ -277,7 +277,7 @@ For **Armored Core US 1.0 and 1.1**, finish setup on each PC and use a trusted n
 
 Use the D-pad or left stick to highlight a key, **A / Cross** to enter it, **X / Square** to delete and **Start** to finish. You can also type the address directly and press **Enter**. To change the port, select **TCP port**, clear the current number and enter the same port on both PCs.
 
-The in-game panel requires OpenGL or Vulkan. The [launcher method](LINK-VS.md) remains available and can also look up your public IP.
+Link VS uses the native game presentation with OpenGL or Vulkan. The [launcher method](LINK-VS.md) remains available and can also look up your public IP.
 
 Each player uses their own single-player saves. Avoid pausing, fast-forwarding, or loading a save state during a match.
 
@@ -297,7 +297,7 @@ Check that you imported the extracted v1.1-beta Xdelta for the selected game and
 
 ### If the screen stays black
 
-Try **OpenGL** with **Internal Resolution** disabled. Turn off external textures and other graphics mods for the test. If it still happens, share the game version, GPU and driver, refresh rate, and whether you see the BIOS intro or the game logo. Include the latest log and mention whether you use Windows or Wine.
+Try **Vulkan** at native internal resolution, then try OpenGL as a fallback. Turn off external textures and other graphics mods for the test. If it still happens, share the game version, GPU and driver, refresh rate, and whether you see the BIOS intro or the game logo. Include the latest `logs/unity-player.log` and `logs/unity-game.log` from the active game data folder and mention whether you use Windows or Wine.
 
 ## More help
 

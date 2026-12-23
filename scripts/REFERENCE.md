@@ -12,9 +12,9 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 
 ## RecompLauncher
 
-RecompLauncher support starts with 0.2.2. The standalone launcher remains available.
+RecompLauncher and the standalone launcher are supported. The Unity preview shares the original AC1Recomp listing and release feed. Use the Unity repository’s [release packages](https://github.com/NeonLightning/AC1Recomp-Unity/releases) for this version.
 
-Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The 0.3.3 Linux tarball and AppImage include the build tools. The tarball launcher and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
+Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The Windows ZIP, Linux tarball and AppImage include offline build tools for all three titles. The tarball launcher and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
 
 RecompLauncher installs the bundled mods during setup. The **Bundled mods** settings pass optional launch arguments. The runtime applies them through its package manager. Use **Open Mods Folder** for local packages under `mods/packages`. The native RecompLauncher Mods tab requires a compatible Thunderstore or GameBanana listing.
 
@@ -52,6 +52,8 @@ Use the launcher’s shared mod controls for PGXP Precision, Image Filtering, En
 ## Building the Project
 
 ### Prerequisites
+
+Release packages include the Unity player and offline toolchains. Building the player from source requires the Unity editor and the matching platform modules. See the [Linux](../README.md#building-the-linux-preview) and [Windows](../README.md#building-the-windows-preview-on-linux) build instructions.
 
 #### Linux (Arch Linux / Manjaro)
 ```bash
@@ -154,7 +156,7 @@ Setup checks swosho’s v1.1-beta output against the same list for raw images an
 Use `scripts/build_release.sh` for the Linux runtime tarball or
 `scripts/build_windows.sh` for the Windows ZIP. Windows users can also run
 `scripts/build_windows.bat` from a MinGW environment with Bash.
-Both scripts force first-run setup hosts, even if you already generated game C.
+Both scripts force first-run setup hosts, even if you already generated game C. Before packaging, build and index the matching Unity player using the [Linux](../README.md#building-the-linux-preview) or [Windows](../README.md#building-the-windows-preview-on-linux) instructions.
 Windows uses `build/windows-setup`. Linux release builds require Docker, Git,
 Python 3, Vulkan headers and `glslc` on the build machine. Use
 `scripts/build_linux_packages.sh` to produce both Linux packages in one build.
@@ -219,6 +221,7 @@ pattern offline. External AppImageUpdate clients can use the same metadata.
 For a release, upload both `AC1Recomp-<version>-x86_64.AppImage` and its matching
 `.AppImage.zsync` under their generated names. Include both in SHA256SUMS.
 The updater searches the latest stable NeonLightning/AC1Recomp release.
+For the Unity preview, download updates manually from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases) because the embedded feed serves the original project.
 A missing index causes update lookup to fail. Existing images without update
 metadata need a one-time manual download. The package is unsigned.
 
@@ -277,13 +280,15 @@ OpenBIOS image and license are included; a retail PS1 BIOS dump is not included.
 
 Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls** and **System** manage playback, input and saves. See the [player guide](../README.md#configuring-mods) for graphics options and the [in-game menu](../README.md#in-game-overlay) for changes during play.
 
+**Vulkan** is recommended. Unity presents bezel artwork with both Vulkan and OpenGL. See the [artwork guide](../UI_ASSETS.md#bezel-artwork) for supported image formats and presets.
+
 In **Mods**, the checkbox enables a feature and the name opens its options. The **Cheats** entry is specific to the selected game and stored in `launcher.ini`. **Video** and **Mods** edit the same resolution and CRT settings. Hover over a control for help. Use **Sync settings to games** to save changes before launching. **Link VS** also saves the selected mods before starting a session.
 
 Source builds store mod selections in `build/linux/mods/state.toml` or `build/windows/mods/state.toml`. Extracted setup packages use `runtime/build-release/mods/state.toml`. If you move an installation, select any artwork or texture folders again to update their paths.
 
 ## Testing the cheats mod
 
-The standalone launcher passes the selected game's flags to its single-player process. The runtime checks the title and mounted US disc serial and skips achievement sign-in when a cheat is active. A checked master switch with no effects selected leaves achievements available.
+The standalone launcher passes the selected game's flags to its single-player process. The runtime checks the title and mounted US disc serial and skips achievement sign-in when a cheat is active. Target Assist also suspends achievements for the session, independently of the cheat master switch. A checked master switch with no effects selected leaves achievements available when Target Assist is off.
 
 Run the isolated logic tests from the project root.
 

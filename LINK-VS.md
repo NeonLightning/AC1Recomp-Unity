@@ -2,6 +2,8 @@
 
 ## Connect from the game
 
+Link VS supports Armored Core US 1.0 and 1.1. The Unity preview uses the native game presenter for Link VS with either Vulkan or OpenGL.
+
 On both PCs, start Armored Core US 1.0 or 1.1 with OpenGL or Vulkan and choose **VS Mode (Link)** at the title screen. Use **Assemble** if needed, then select **VS Start** to open the connection menu. No launcher needs to stay open.
 
 - Choose **Host**, confirm the port and select **Serve**. Share the LAN address and TCP port with your opponent.
@@ -75,7 +77,7 @@ Use `--disc "/path/to/Armored Core.cue"` to change the disc for both consoles.
 
 ## Developer notes
 
-This experiment requires a private AC1 build with locally generated game
+The local two-window developer script requires a private AC1 build with locally generated game
 code and a matching US disc. Rebuild on Linux with `./scripts/build.sh linux`.
 The Linux Link-VS.sh script refreshes both copies of the executable on each run. It uses an
 inherited Unix socket pair with no listening port. SIO1 exchanges control lines
@@ -83,5 +85,4 @@ and bytes with an eight-byte receive FIFO and IRQ8. Serial timing is approximate
 The standalone game launched without a socket keeps its original disconnected port.
 
 Avoid pausing, fast-forwarding, rewinding or restoring one console during a match.
-Link state is outside the individual game snapshots. Only the original AC1 title
-is wired into this experiment. It does not require recomp-net.
+Link state is outside the individual game snapshots. Link VS is supported by the original Armored Core title. It does not require recomp-net.
