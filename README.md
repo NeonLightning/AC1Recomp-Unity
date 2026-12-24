@@ -6,27 +6,28 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 This Unity preview combines AC1Recomp with the AC1Unity player on Linux and Windows. The [AC1Recomp project](https://github.com/NeonLightning/AC1Recomp) shares the application ID, RecompLauncher listing and AppImage update feed with this preview. Use a separate installation and profile and download Unity updates from this repository.
 
-## What’s new in 0.3.5
+## What’s new in 0.3.6
 
-- **WASD** now moves and strafes. Use the arrows to turn and aim, Space to boost, Left Shift to fire, Q to switch weapons and E for the blade.
-- **Keyboard** and **Keyboard + Mouse** save separate layouts. Use the [keyboard wizard](#keyboard-layouts) in the main launcher or any game launcher to map and review your keys.
-- Controllers use the active keyboard layout as their fallback. Duplicating face buttons on controller shoulders leaves keyboard strafing and pitch intact.
+- AC1 skips eligible idle polling during offline missions and movie playback while preserving guest device timing.
+- Linux Wayland and Xwayland sessions use host pacing without waiting on the driver’s swap interval. Audio timing and rate control have also been updated to reduce playback interruptions.
+- The expanded FPS display reports guest and Unity frame timing, Vulkan fence waits, overlay compilation, and audio queue health. See [Diagnosing stutter](#diagnosing-stutter).
+- The Unity build accepts more compatible older single-player save states. Memory cards remain the recommended way to move saves between builds.
 
-## Download AC1Recomp-Unity 0.3.5
+## Download AC1Recomp-Unity 0.3.6
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. All three packages include the offline compiler, Python, CMake, Ninja and development headers. The Unity Editor and system development tools are unnecessary for play.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/armored-core-recomp-0.3.5-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/AC1Recomp-0.3.5-x86_64.AppImage) | Allow the file to run as a program, then open it. |
-| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/armored-core-recomp-0.3.5-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.6/armored-core-recomp-0.3.6-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.6/AC1Recomp-0.3.6-x86_64.AppImage) | Allow the file to run as a program, then open it. |
+| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.6/armored-core-recomp-0.3.6-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
 
 Use the ZIP or tarball with RecompLauncher. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. Preserve hard links when extracting the Linux tarball to save disk space.
 
 **Windows and Wine** — Keep the install and data folders close to the drive root. If setup reports `Filename longer than 260 characters`, shorten the path to the build cache by using a shorter data folder, then run setup again. For example, use `C:\AC1` for the installation and `C:\ACData` for a separate RecompLauncher data folder.
 
-[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/SHA256SUMS)
+[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.6/SHA256SUMS)
 
 **AppImage updates** — The shared feed currently serves AC1Recomp releases. Download Unity preview updates from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases). Normal startup works offline.
 
@@ -355,6 +356,32 @@ frames and input with Unity through shared memory. Play requires a Vulkan-capabl
 GPU and driver. Set `AC1_NATIVE=1` for the native window. Link VS stays native.
 Windows uses the same four names with an .exe suffix. Allow space for Unity data
 next to the generated executable. NTFS can share the files with hard links.
+
+### Diagnosing stutter
+
+Set `PSX_RUNTIME_PERF_DIAG=1` and `PSX_FPS_TELEMETRY=1` before starting the
+launcher. The expanded FPS display shows the following measurements.
+
+- **Game** measures guest vblanks. **Simulation** measures wall time spent
+  running the guest between presents. **VK fence max** is the longest wait
+  for a reusable Vulkan frame slot. **Compiler busy** counts frames that
+  overlap an overlay build and shows the longest simulation time among them.
+- **Audio** shows queued milliseconds. An underrun means the device ran
+  out of audio. Dropped audio frames count stereo sample pairs discarded
+  when the buffer filled. These counters accumulate over the audio session.
+- **Unity** measures player updates. **No new frame** counts updates without
+  fresh input from the renderer. **Overwritten** counts complete frames
+  replaced before Unity took them. Some repeats are expected on high-refresh
+  displays and some skips are expected with the 30 FPS cap.
+- The graph shows the last 240 Unity frame intervals, capped at 48 ms.
+  The white line marks 16.7 ms. Orange bars exceed 25 ms. **1% low** uses
+  the average duration of the slowest 1% of that history.
+
+The logs are in `logs/unity-game.log` and `logs/unity-player.log`. For an
+offline AC1 comparison, set `PSX_IDLE_SKIP=0` to run the full mission timer
+and movie queue polling loops. Unset it to restore the optimized path.
+The optimization keeps guest time advancing and stops before the next
+device event. Movie playback retains the normal disc and audio timing.
 
 ## Building the Windows preview on Linux
 

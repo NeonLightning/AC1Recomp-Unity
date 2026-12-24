@@ -9,6 +9,7 @@ sealed class AC1Menu : IDisposable
 {
     readonly string dir=Environment.GetEnvironmentVariable("AC1_UI_DIR");
     readonly string draw, fps;
+    public readonly AC1Performance Performance;
     float nextRead;
     long lastStamp;
     int windowW, windowH;
@@ -24,6 +25,9 @@ sealed class AC1Menu : IDisposable
         if (string.IsNullOrEmpty(dir)) return;
         draw=Path.Combine(dir,"draw");
         fps=Path.Combine(dir,"fps");
+        string diagnostics=Environment.GetEnvironmentVariable("PSX_RUNTIME_PERF_DIAG");
+        if (!string.IsNullOrEmpty(diagnostics) && diagnostics[0]!='0')
+            Performance=new AC1Performance();
         mesh.MarkDynamic();
         mesh.SetVertexBufferParams(Limit,
             new VertexAttributeDescriptor(VertexAttribute.Position,VertexAttributeFormat.Float32,2),
@@ -59,7 +63,10 @@ sealed class AC1Menu : IDisposable
                 long stamp=File.GetLastWriteTimeUtc(fps).Ticks;
                 if (stamp!=lastStamp || windowW!=Screen.width || windowH!=Screen.height) {
                     windowW=Screen.width; windowH=Screen.height;
-                    counter.text=File.ReadAllText(fps)+"  |  Output "+windowW+"x"+windowH;
+                    string status=File.ReadAllText(fps);
+                    string output="  |  Output "+windowW+"x"+windowH;
+                    int line=status.IndexOf('\n');
+                    counter.text=status.Insert(line<0?status.Length:line,output)+Performance?.Summary;
                     lastStamp=stamp;
                     counterStyle=new GUIStyle(GUI.skin.label) {
                         fontSize=Mathf.Clamp(windowH/58,13,32),
@@ -79,6 +86,7 @@ sealed class AC1Menu : IDisposable
         GUI.DrawTexture(box,Texture2D.whiteTexture);
         GUI.color=Color.white;
         GUI.Label(box,counter,counterStyle);
+        Performance?.DrawGraph(new Rect(box.x,box.yMax,box.width,48));
         GUI.color=old;
     }
     public void Draw() {
@@ -114,6 +122,7 @@ sealed class AC1Menu : IDisposable
         } catch(IOException) { } // Closed during this frame.
     }
     public void Dispose() {
+        Performance?.Dispose();
         UnityEngine.Object.Destroy(mesh);
         UnityEngine.Object.Destroy(atlas);
         UnityEngine.Object.Destroy(material);

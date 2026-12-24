@@ -208,8 +208,12 @@ extern "C" int ac_start(int argc,char **argv) {
     setenv("AC1_BOOT_CHANNEL",channel.c_str(),1);
     std::string path=exe.string(), log=(root/"logs/unity-player.log").string();
     char vulkan[]="-force-vulkan", logFlag[]="-logFile";
-    char *args[]={path.data(),vulkan,logFlag,log.data(),nullptr};
-    int status=play(4,args);
+    // Avoid restoring Unity's previous fullscreen swapchain before AC1Display
+    // applies the actual profile. Start with the bridge's native dimensions.
+    char mode[]="-screen-fullscreen", windowed[]="0";
+    char width[]="-screen-width", w[]="960", height[]="-screen-height", h[]="540";
+    char *args[]={path.data(),vulkan,logFlag,log.data(),mode,windowed,width,w,height,h,nullptr};
+    int status=play(10,args);
     bool back=fs::exists(fs::path(ui)/"return");
     fs::remove_all(ui,ec);
     if (back && !getenv("RECOMPLAUNCHER_DATA")) {

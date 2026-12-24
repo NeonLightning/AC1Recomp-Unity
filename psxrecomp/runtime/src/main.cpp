@@ -4209,6 +4209,20 @@ static int host_driver_vsync_unreliable(void) {
         cached = 1;
         return cached;
     }
+    /* Wayland and Xwayland: the compositor owns presentation and a driver
+     * swap interval can delay frames below the guest rate. On AC1's 24-bit
+     * FMV, driver vsync held swaps to ~57-58 Hz; the SPU then produced only
+     * ~42.5 kHz while the DRC pulled 44.1 kHz and the ring drained to
+     * underruns. Immediate swaps under the wall-clock pacer held 60.0 Hz
+     * and a stable ring. */
+    {
+        const char *session = std::getenv("XDG_SESSION_TYPE");
+        if (std::getenv("WAYLAND_DISPLAY") ||
+            (session && std::strcmp(session, "wayland") == 0)) {
+            cached = 1;
+            return cached;
+        }
+    }
     cached = 0;
     if (FILE *f = std::fopen("/proc/version", "rb")) {
         char buf[512];
@@ -4332,7 +4346,7 @@ static void log_present_cadence(void) {
 #ifdef _WIN32
                             "Windows GL, NVIDIA render thread: DWM composes"
 #else
-                            "under WSL"
+                            "under WSL or Wayland/Xwayland"
 #endif
                             );
             } else if (present_effective_swap_interval() != 0) {

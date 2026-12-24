@@ -175,7 +175,10 @@ public sealed class AC1Player : MonoBehaviour
         session.SetInput(buttons, Mathf.Clamp(x, 0, 959), Mathf.Clamp(y, 0, 539),
             mouse, Application.isFocused ? (int)Mathf.Sign(Input.mouseScrollDelta.y) *
             (Input.mouseScrollDelta.y == 0 ? 0 : 1) : 0, Application.isFocused,aim,dx,dy);
-        if (session.Take(upload,fallback,receive)) {
+        float dt=Time.unscaledDeltaTime;
+        bool fresh=session.Take(upload,fallback,receive,hasFrame && dt>=.013f && dt<=.021f);
+        if (hasFrame) menu.Performance?.Sample(session,fresh);
+        if (fresh) {
             if (logged != session.Transport) { logged = session.Transport; Debug.Log("AC1 frame transport: " + logged); }
             bool mesh=geometry!=null && geometry.Visible;
             if (mesh && movieFilter>=0) SetFrameFormat();

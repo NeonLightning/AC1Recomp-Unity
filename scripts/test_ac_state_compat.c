@@ -1,8 +1,13 @@
+#ifdef TEST_UNITY_COMPAT
+#include "unity_compat.h"
+#else
 #include "../psxrecomp/runtime/include/ac_state_compat.h"
+#endif
 #include <assert.h>
 #include <string.h>
 
-static const uint32_t current = 0xbb2d7eff, emitter = 0xb493b3fa;
+static const uint32_t emitter = 0xb493b3fa;
+static uint32_t current = 0xbb2d7eff;
 
 static void check(uint32_t entry, uint32_t codegen, uint32_t execution) {
     uint8_t saved[40], copy[40];
@@ -37,8 +42,22 @@ static void check(uint32_t entry, uint32_t codegen, uint32_t execution) {
 }
 
 int main(void) {
+#ifdef TEST_UNITY_COMPAT
+    const uint32_t entries[] = {0x80011e6c, 0x80011e94, 0x80011d84};
+    const uint32_t profiles[] = {0xbb2d7eff, 0x03007f1d, 0x593bacc2, 0x4c697d72, 0x1bb0b69c, 0x21b8b3ec};
+    for (unsigned dest = 0; dest < sizeof profiles / sizeof *profiles; ++dest) {
+        current = profiles[dest];
+        for (unsigned i = 0; i < sizeof entries / sizeof *entries; ++i) {
+            check(entries[i], 0x4933800e, 0xdbf49387);
+            check(entries[i], emitter, 0xb5399905);
+            for (unsigned src = 0; src < dest; ++src)
+                check(entries[i], emitter, profiles[src]);
+        }
+    }
+#else
     check(0x80011e6c, 0x4933800e, 0xdbf49387);
     check(0x80011e6c, emitter, 0xb5399905);
     check(0x80011e94, emitter, 0xb5399905);
     check(0x80011d84, emitter, 0xb5399905);
+#endif
 }
