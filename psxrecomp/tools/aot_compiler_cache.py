@@ -264,7 +264,9 @@ def compile_runtime_overlay(source_path, output, gcc, env, flags, includes, prea
     """Compile independent bodies concurrently, retaining one ordered DLL publication."""
     from concurrent.futures import ThreadPoolExecutor
     path = Path(source_path)
-    if jobs < 2 or not preamble or path.stat().st_size < 1024 * 1024:
+    # Common AC1 captures generate several independent units below 1 MiB.
+    # Keep tiny sources on the direct path to avoid extra compiler startups.
+    if jobs < 2 or not preamble or path.stat().st_size < 256 * 1024:
         return False
     split = split_overlay(path.read_text(), preamble)
     if not split or len(split[1]) < 2:
@@ -280,15 +282,18 @@ def compile_runtime_overlay(source_path, output, gcc, env, flags, includes, prea
             subprocess.run([gcc, *flags, *includes, '-Werror=implicit-function-declaration',
                             '-c', str(src), '-o', str(obj)], env=env, capture_output=True, check=True)
 
-        # Start large units first. Leave CPU capacity for the running game.
+        # Compile the small dispatch shim on the first free worker while
+        # the other finishes its final guest unit. Keep the shim first at link.
         workers = min(jobs, len(units), 6)
         print(f'  compiling {len(units)} overlay units with {workers} workers', flush=True)
+        order = sorted(range(len(units)), key=lambda i: -len(units[i]))
+        shim_index = len(units)
+        units.append(shim)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(compile_unit, sorted(range(len(units)), key=lambda i: -len(units[i]))))
-        src = root / 'shim.c'
-        src.write_text(shim)
+            list(pool.map(compile_unit, [*order, shim_index]))
         rsp = root / 'objects.rsp'
-        rsp.write_text('\n'.join(f'"{(root / (str(i)+".o")).as_posix()}"' for i in range(len(units))))
-        subprocess.run([gcc, '-shared', *flags, *link_flags, *includes, str(src), '@' + str(rsp),
+        rsp.write_text('\n'.join(f'"{(root / (str(i)+".o")).as_posix()}"'
+                                 for i in [shim_index, *range(shim_index)]))
+        subprocess.run([gcc, '-shared', *flags, *link_flags, '@' + str(rsp),
                         '-o', output, '-lm'], env=env, capture_output=True, check=True)
     return True

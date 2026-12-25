@@ -1,34 +1,41 @@
-# AC1Recomp-Unity
+# AC1Recomp
 
 Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows or Linux with widescreen support, customizable controls, and in-game settings.
 
-<a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="AC1Recomp listing on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+<a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-This Unity preview combines AC1Recomp with the AC1Unity player on Linux and Windows. The [AC1Recomp project](https://github.com/NeonLightning/AC1Recomp) shares the application ID, RecompLauncher listing and AppImage update feed with this preview. Use a separate installation and profile and download Unity updates from this repository.
+AC1Recomp builds each game locally from your own US PlayStation disc image. The packages include the launcher, Unity player and offline build tools. They contain no disc images or recompiled game code. You can set up and play offline without installing the Unity Editor or a separate compiler.
 
-## What’s new in 0.3.5
+## What’s new in 0.4.0
 
-- **WASD** now moves and strafes. Use the arrows to turn and aim, Space to boost, Left Shift to fire, Q to switch weapons and E for the blade.
+- **Overlay caching** reuses compiled code across launches. A progress indicator shows when new overlays are compiling.
+- **Widescreen combat** moves the AP, energy, timer, radar and weapon displays toward the screen edges while keeping the aiming reticle centered.
+- **HD textures** use mipmaps on eligible distant surfaces in Vulkan and OpenGL. Menu and HUD artwork stays at full resolution.
+- **Frame interpolation** reduces blending at moving edges and during flashes to limit ghosting.
+
+### Default controls
+
+- **WASD** moves and strafes. Use the arrows to turn and aim, Space to boost, Left Shift to fire, Q to switch weapons and E for the blade.
 - **Keyboard** and **Keyboard + Mouse** save separate layouts. Use the [keyboard wizard](#keyboard-layouts) in the main launcher or any game launcher to map and review your keys.
 - Controllers use the active keyboard layout as their fallback. Duplicating face buttons on controller shoulders leaves keyboard strafing and pitch intact.
 
-## Download AC1Recomp-Unity 0.3.5
+## Download AC1Recomp
 
-Bring your own US disc images. The launcher builds each game on your computer during setup. All three packages include the offline compiler, Python, CMake, Ninja and development headers. The Unity Editor and system development tools are unnecessary for play.
+Open **Releases** on this repository and select **0.4.0**. Under **Assets**, download the package for your system and its matching checksum.
 
-| Platform | Download | How to start |
+| Platform | Package for 0.4.0 | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/armored-core-recomp-0.3.5-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/AC1Recomp-0.3.5-x86_64.AppImage) | Allow the file to run as a program, then open it. |
-| Linux | [tar.gz](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/armored-core-recomp-0.3.5-linux-x64.tar.gz) | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
+| Windows x64 | `armored-core-recomp-0.4.0-windows-x64.zip` | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux x86-64, including Bazzite and SteamOS | `AC1Recomp-0.4.0-x86_64.AppImage` | Allow the file to run as a program, then open it. |
+| Linux x86-64 | `armored-core-recomp-0.4.0-linux-x64.tar.gz` | Extract with `tar -xzf` and open `ArmoredCoreLauncher`. |
 
-Use the ZIP or tarball with RecompLauncher. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. Preserve hard links when extracting the Linux tarball to save disk space.
+The AppImage’s `.zsync` file is update metadata. To verify a package, download its matching `.sha256` file into the same folder. On Linux, run `sha256sum -c AC1Recomp-0.4.0-x86_64.AppImage.sha256` for the AppImage or substitute the tarball’s checksum filename. On Windows, run `Get-FileHash .\armored-core-recomp-0.4.0-windows-x64.zip -Algorithm SHA256` in PowerShell and compare the hash with the one in the ZIP’s `.sha256` file.
+
+RecompLauncher installs the Windows ZIP or Linux AppImage and runs Easy Setup. The tarball is a manual Linux fallback. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. Preserve hard links when extracting the Linux tarball to save disk space.
 
 **Windows and Wine** — Keep the install and data folders close to the drive root. If setup reports `Filename longer than 260 characters`, shorten the path to the build cache by using a shorter data folder, then run setup again. For example, use `C:\AC1` for the installation and `C:\ACData` for a separate RecompLauncher data folder.
 
-[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.3.5/SHA256SUMS)
-
-**AppImage updates** — The shared feed currently serves AC1Recomp releases. Download Unity preview updates from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases). Normal startup works offline.
+The AppImage updater and RecompLauncher use the shared AC1Recomp release channel. For this build, download the 0.4.0 assets from this repository directly.
 
 **Updating?** [Back up your saves](#controls-and-saves) first. Extract the new archive into a fresh writable folder. Keep the entire `runtime` directory, including `runtime/toolchain`, beside the launcher. Allow space for disc images, locally generated code and the build cache.
 
@@ -49,15 +56,13 @@ Choose a CHD, CUE, BIN or raw ISO. If you have a CUE and BIN, select the CUE and
 3. Verify the disc and choose **Generate & rebuild**. Let the build finish even if the window closes.
 4. Reopen the launcher and click **▶ PLAY**. Keep the disc image available for future launches.
 
-Repeat these steps for each game you want to play. If you use RecompLauncher, follow **Easy Setup** below instead.
+Repeat these steps for each game you want to play. The first build can take several minutes. During play, **Building overlay cache** means the game is compiling additional code in the background. You may see brief pauses the first time you enter a scene. Later visits can reuse cached code.
 
 ## RecompLauncher
 
-The public listing currently uses the AC1Recomp release feed. Use the Unity packages linked above for this preview.
-
 Choose a game and run **Easy Setup** with your own disc images. After setup, press **Play** to start that game directly. In **Settings**, change display, audio and fast-forward options or turn on **Bundled mods**. Choose **Use game settings** to keep the selections from the in-game menu. Use **Open Mods Folder** for local packages.
 
-RecompLauncher backs up the shared `saves` folder for all three games. Use the in-game memory card when moving between builds. Quick saves may require the same build.
+RecompLauncher backs up the shared `saves` folder for all three games. Existing AC1Recomp savestates remain supported across updates through narrowly scoped compatibility handling; migration never rewrites the original state file. Memory cards remain in the standard raw PlayStation format and stay usable across builds. Back up the folder before updating.
 
 ## Controls and saves
 
@@ -114,7 +119,7 @@ Choose **Keyboard wizard** to map the 16 main controls in order. Press a key to 
 
 ### Mouse aiming
 
-In **Controls → Keyboard + Mouse**, select **Use keyboard + mouse** and adjust **Mouse aim sensitivity**. The **Mouse aiming** switch under **Scheme** selects the same layout. The mouse controls turn and pitch continuously during single-player combat. It releases the pointer in title screens, replays, the pause menu and when the window loses focus.
+In **Controls → Keyboard + Mouse**, select **Use keyboard + mouse** and adjust **Mouse aim sensitivity**. The **Mouse aiming** switch under **Scheme** selects the same layout. With **Mouse aiming** on, the in-game **Input** menu also shows **Mouse aim sensitivity (%)**; accepted changes save to `settings.toml`. The mouse controls turn and pitch continuously during single-player combat. It releases the pointer in title screens, replays, the pause menu and when the window loses focus.
 
 | Mouse input | Default action |
 | --- | --- |
@@ -174,9 +179,13 @@ If a text box closes early, the Japanese line can finish at its original speed. 
 
 ### Graphics
 
+In single-player widescreen combat, the energy bar and AP sit near the left edge. The timer, radar, and weapon readouts sit near the right edge. The compass and targeting box keep their original reference point. Standard 4:3 positioning is unchanged.
+
+Vulkan and OpenGL use smaller versions of HD textures when eligible world polygons recede into the distance. The main menu, HUD, and indexed replacements keep full-resolution artwork. This preserves the text in your pack. It does not add detail to low-resolution originals.
+
 The **Display** and **Graphics** panels under **Video** share built-in graphics settings with **Mods**. PGXP Precision, Image Filtering, Enhanced Audio and Rewind use one configuration in `mods/state.toml`. Older launcher preferences are migrated when the updated launcher is opened and saved. Use the feature's controls in either panel to edit the shared setting. Fast boot and HLE BIOS now save in settings format 2, preserving the HLE default for older profiles. Enhanced Audio controls the SPU's higher-precision mix. The output sample rate is fixed at 44.1 kHz. The retired legacy Frame generation control is disabled.
 
-**Frame interpolation** blends consecutive frames through Unity at display refresh on OpenGL and Vulkan. It adds up to one frame of presentation latency. The 30 FPS cap temporarily disables the blend while preserving your preference. xBR texture filtering requires OpenGL. Vulkan and Software use bilinear filtering for that choice.
+**Frame interpolation** blends consecutive frames through Unity at display refresh on OpenGL and Vulkan. Unity shows the newest frame immediately and blends in up to 50% of the previous frame. Unity reduces the blend for queued frames and fades it out where colors change sharply, such as at moving silhouettes or weapon flashes. This can soften movement but may leave faint trails. Turn it off for the sharpest response. It does not change the simulation rate or generate new game frames. The 30 FPS cap temporarily disables the blend while preserving your preference. xBR texture filtering requires OpenGL. Vulkan and Software use bilinear filtering for that choice.
 
 Enable **Video → Lock to 30 FPS** for a steady 30 FPS picture at normal game speed. You can also set it in **Mods → Custom FMVs** or toggle it for the current session under **Display** in the in-game menu. The game still processes input and audio at its usual rate.
 
@@ -234,7 +243,7 @@ python3 scripts/dump_fmvs.py master-of-arena
 
 The script reads the game's raw BIN file under `games/<game>/disc/`. Use `--bin "/path/to/disc.bin"` to select another copy. Add `--list` to preview the files or `--raw` to keep the original STR sectors instead of converting to video-only MP4.
 
-The launcher chooses the game folder from the selected disc. AC1 1.0 and 1.1 use separate folders because movie `192620.mp4` differs. Both Arena discs share one folder. Existing dumps are skipped.
+Both AC1 revisions use the same AC1 executable. The launcher chooses the game folder from the selected disc. AC1 1.0 and 1.1 use separate folders because movie `192620.mp4` differs. Both Arena discs share one folder. Existing dumps are skipped.
 
 | Folder under `mods/<game>/` | Contents |
 | --- | --- |
@@ -246,6 +255,8 @@ The launcher chooses the game folder from the selected disc. AC1 1.0 and 1.1 use
 | `replacement/textures/` | Your replacement textures |
 
 Use **Mods → HD Texture Packs** for texture capture and playback. Leave the pack folder unset to use these defaults.
+
+OpenGL and Vulkan preload up to 512 MiB of decoded replacement images. Larger packs still work. Images outside that budget load on demand, so you may briefly see the original texture. Both renderers reuse replacements already on the GPU. When Vulkan reaches its texture budget, it frees older images in batches to keep frequently used textures available.
 
 The 16:9 and 21:9 views use one projection across the screen on OpenGL and Vulkan. The combat HUD keeps its original proportions. Armored Core 1.0 and 1.1 show startup dialogs and base menus at 4:3 so the text fits. Combat uses your selected aspect ratio. These changes happen inside the same window and leave the internal resolution setting alone.
 
@@ -274,6 +285,8 @@ AC1Recomp sends unlocks directly to [RetroAchievements](https://retroachievement
 
 Open **Achievements** in the main launcher and sign in once for all three games. Leave it blank to play offline. Unlocks and progress appear during play. Sign out in the same tab before switching accounts.
 
+**Cheats and Target Assist disable unlocks for the rest of the session.** Turn both off and restart the game to resume earning achievements.
+
 This integration supports [casual mode](https://docs.retroachievements.org/general/recomps-and-decomps). You can keep visual mods, fast-forward and save states enabled. Hardcore mode and leaderboards are unavailable. An “Unknown Emulator” warning may appear until RetroAchievements registers AC1Recomp.
 
 ## In-game overlay
@@ -286,7 +299,7 @@ Press **Esc** or the controller’s **Guide** button to open the menu while play
 | **Link VS** | Reopen connection settings while VS Start is highlighted, or disconnect from a linked game. |
 | **Display** | Adjust window size, fullscreen, aspect ratio, camera distance, the 30 FPS lock, VSync, smoothing, CRT filter and scanlines. |
 | **Graphics** | Choose a renderer, set internal and dynamic resolution, reduce geometry wobble, smooth edges and adjust texture filtering, mipmaps, anisotropy and dithering. OpenGL also has render and presentation thread options. |
-| **Input** | Choose the controller port and configure dual analog, proportional sticks, deadzone, duplicate face buttons and low latency. |
+| **Input** | Choose the controller port and configure dual analog, proportional sticks, mouse aim sensitivity, deadzone, duplicate face buttons and low latency. |
 | **Playback** | Set fast-forward speed, button behavior and audio. Configure rewind, snapshot count and capture interval. |
 | **Audio** | Adjust volume and high-quality SPU audio. |
 | **Music** | Control the custom soundtrack, volume, normalization, shuffle, original tracks, looping, transitions and live reload. |
@@ -356,7 +369,33 @@ GPU and driver. Set `AC1_NATIVE=1` for the native window. Link VS stays native.
 Windows uses the same four names with an .exe suffix. Allow space for Unity data
 next to the generated executable. NTFS can share the files with hard links.
 
-## Building the Windows preview on Linux
+### Diagnosing stutter
+
+Set `PSX_RUNTIME_PERF_DIAG=1` and `PSX_FPS_TELEMETRY=1` before starting the
+launcher. The expanded FPS display shows the following measurements.
+
+- **Game** measures guest vblanks. **Simulation** measures wall time spent
+  running the guest between presents. **VK fence max** is the longest wait
+  for a reusable Vulkan frame slot. **Compiler busy** counts frames that
+  overlap an overlay build and shows the longest simulation time among them.
+- **Audio** shows queued milliseconds. An underrun means the device ran
+  out of audio. Dropped audio frames count stereo sample pairs discarded
+  when the buffer filled. These counters accumulate over the audio session.
+- **Unity** measures player updates. **No new frame** counts updates without
+  fresh input from the renderer. **Overwritten** counts complete frames
+  replaced before Unity took them. Some repeats are expected on high-refresh
+  displays and some skips are expected with the 30 FPS cap.
+- The graph shows the last 240 Unity frame intervals, capped at 48 ms.
+  The white line marks 16.7 ms. Orange bars exceed 25 ms. **1% low** uses
+  the average duration of the slowest 1% of that history.
+
+The logs are in `logs/unity-game.log` and `logs/unity-player.log`. For an
+offline AC1 comparison, set `PSX_IDLE_SKIP=0` to run the full mission timer
+and movie queue polling loops. Unset it to restore the optimized path.
+The optimization keeps guest time advancing and stops before the next
+device event. Movie playback retains the normal disc and audio timing.
+
+## Building the Windows packages on Linux
 
 Install the matching Windows Mono player module and the MinGW x64 toolchain.
 Use a clean unity/build-win folder and keep the Linux player in unity/build.
@@ -369,7 +408,7 @@ python3 unity/index.py
 bash scripts/build_windows.sh
 ```
 
-## Building the Linux preview
+## Building the Linux packages
 
 Set UNITY_EDITOR to your Unity 6000.0.85f2 Editor binary. With glslc and the
 AC1Recomp Linux build dependencies installed, run from the repository root
@@ -384,9 +423,23 @@ AC1RECOMP_DIST_DIR="$PWD/dist/candidate" scripts/build_linux_packages.sh both /t
 ```
 
 Run `python3 scripts/check_unity_install.py PATH` on the extracted tarball
-directory containing ArmoredCoreLauncher. Use
-`bash scripts/test_appimage_offline.sh APPIMAGE_OR_TARBALL PRIVATE_US_AC1_1_0_CHD` to test
-first-run compilation without network access or host development tools.
+directory containing `ArmoredCoreLauncher`.
+
+### Testing offline setup
+
+To test a full game build, create the Ubuntu 22.04 runtime image once, then run the package checks from the repository root. Use your own US Armored Core 1.0 CUE and matching BIN or a CHD. Each run needs a new output directory outside the checkout.
+
+```sh
+docker build -t ac1-jammy-runtime -f scripts/jammy/Runtime.Dockerfile scripts/jammy
+disc="/path/to/Armored Core.cue"
+bash scripts/test_cleanroom_build.sh dist/candidate/*.AppImage "$disc" "$HOME/ac1-appimage-test"
+bash scripts/test_cleanroom_build.sh dist/candidate/*.tar.gz "$disc" "$HOME/ac1-tar-test"
+```
+
+The script runs setup with networking disabled and no system compiler. It checks the generated executable and its library dependencies. Keep the output private because it contains game data. If you keep packages directly in `dist/`, adjust the paths above.
+
+For 0.4.0, both Linux packages and the Windows ZIP built US Armored Core 1.0 offline. Separate boot tests reached the game menus on an RTX 3060 using Vulkan at 4×. The Windows test ran under Wine. Native Windows and the other four disc versions were outside this test.
+
 For a prepared disposable profile, run
 `bash scripts/test_unity_display.sh ENTRY PROFILE TITLE DISC RENDERER`.
 ENTRY is the unpacked AppRun or tarball launcher. The test rig uses Xvfb
@@ -406,7 +459,7 @@ Run `build/linux/ArmoredCoreLauncher` to select a game. All three generated
 executables and their Unity runtime dependencies live beside the launcher.
 To restage a prepared three-game profile, run
 `scripts/stage_local_linux.sh /path/to/extracted-kit /path/to/prepared-data`.
-The script needs rsync. Keep personal replacement files under
+The script needs rsync, Python 3 and GNU strip. The first local SDK stage downloads the pinned RetComM Linux archive if it is missing. Later stages can reuse the verified archive offline. Keep personal replacement files under
 `mods/<game>/replacement/` and undub data under `mods/undub/`.
 Staging leaves existing mod files in place. The private build contains disc
 data and generated code. Only use the separate setup packages in

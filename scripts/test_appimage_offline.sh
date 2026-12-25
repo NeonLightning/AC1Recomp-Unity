@@ -74,7 +74,7 @@ if [[ $image == *.tar.gz ]]; then
     sdk=( "$app/runtime/toolchain" )
     test ! -e data/toolchain
 else
-    sdk=( "$work"/home/.cache/ACRecomp/toolchain-* )
+    sdk=( "$work/data/cache/ACRecomp"/toolchain-* )
 fi
 test "${#sdk[@]}" = 1
 for pair in CMAKE_C_COMPILER:bin/clang CMAKE_CXX_COMPILER:bin/clang++ \

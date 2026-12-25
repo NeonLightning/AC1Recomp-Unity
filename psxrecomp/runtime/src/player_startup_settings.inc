@@ -1,8 +1,6 @@
 /* Shared by ordinary startup and launcher write-back. Only validated explicit
  * preferences override the title baseline; later CLI/environment paths retain priority. */
 static int g_player_geometry_set=0, g_player_texture_set=0;
-static bool g_player_mouse_aim=false;
-static int g_player_mouse_aim_sensitivity=100;
 static int g_player_texture_window_batching=1;
 static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
                                       bool& keep_intro,int& audio_buffer) {

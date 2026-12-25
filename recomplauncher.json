@@ -2,8 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "AC1Recomp",
-  "repo": "NeonLightning/AC1Recomp",
-  "retroachievements": true,
+  "repo": "NeonLightning/AC1Recomp-Unity",
   "games": [
     {
       "id": "ac1",
@@ -188,8 +187,8 @@
   "prepare": {
     "program": [
       "ArmoredCoreLauncher.exe",
-      "ArmoredCoreLauncher",
-      "AppRun"
+      "AC1Recomp-x86_64.AppImage",
+      "ArmoredCoreLauncher"
     ],
     "args": [
       "--prepare",
@@ -207,8 +206,8 @@
   "start": {
     "program": [
       "ArmoredCoreLauncher.exe",
-      "ArmoredCoreLauncher",
-      "AppRun"
+      "AC1Recomp-x86_64.AppImage",
+      "ArmoredCoreLauncher"
     ]
   },
   "config": [

@@ -1109,13 +1109,13 @@ typedef struct {
 typedef struct { int scale, off_x, off_y; } PackPush;          /* 12 bytes */
 
 /* Create a device-local image + view (color aspect by default). */
-static int make_image(VkFormat fmt, int w, int h, VkImageUsageFlags usage,
+static int make_image_levels(unsigned levels, VkFormat fmt, int w, int h, VkImageUsageFlags usage,
                       VkImageAspectFlags aspect,
                       VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
     VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = fmt;
     ci.extent.width = w; ci.extent.height = h; ci.extent.depth = 1;
-    ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.mipLevels = levels; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     /* Publish only complete images. Allocation failures may be retried. */
@@ -1135,7 +1135,7 @@ static int make_image(VkFormat fmt, int w, int h, VkImageUsageFlags usage,
         VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         vi.image = image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
         vi.subresourceRange.aspectMask = aspect;
-        vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
+        vi.subresourceRange.levelCount = levels; vi.subresourceRange.layerCount = 1;
         VkImageView created;
         if (p_vkCreateImageView(s_dev, &vi, NULL, &created) != VK_SUCCESS) goto fail;
         *view = created;
@@ -1147,6 +1147,11 @@ fail:
     p_vkDestroyImage(s_dev, image, NULL);
     p_vkFreeMemory(s_dev, memory, NULL);
     return vk_die("image binding or view failed");
+}
+static int make_image(VkFormat fmt, int w, int h, VkImageUsageFlags usage,
+                      VkImageAspectFlags aspect,
+                      VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
+    return make_image_levels(1,fmt,w,h,usage,aspect,img,mem,view);
 }
 
 static void release_image(VkImage *img, VkDeviceMemory *mem, VkImageView *view) {

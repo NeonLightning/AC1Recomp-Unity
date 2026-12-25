@@ -8,18 +8,11 @@ from compact_release import compact_toolchain
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'psxrecomp/tools'))
-from release_stage import get_pinned_archive
+from linux_overlay_sdk import linux_archive
 from toolchain_pack import unpack_zip_to
 
 dest, build = map(Path, sys.argv[1:])
-cache = root / '.cache/appimage-tools'
-cache.mkdir(parents=True, exist_ok=True)
-archive = cache / 'cmake-clang-v1-linux-x64.zip'
-get_pinned_archive(
-    'https://github.com/RetroPortingToolKit/RetroPorting-Toolchains/releases/'
-    'download/v1.0.14/' + archive.name,
-    '597c8d343a3cf02ba6f6b2ae7cf6fe2fef125dde8feff62a144e8dd3da3d484e',
-    str(archive))
+archive = linux_archive()
 if dest.exists():
     raise SystemExit('Expected an empty staging location')
 sdk = unpack_zip_to(archive, dest)

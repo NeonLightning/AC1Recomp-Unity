@@ -54,12 +54,13 @@ struct GameDef {
     const char* title;
     const char* exe;
     const char* config_rel;  // folder (relative to the exe dir) holding the staged game.toml
+    const char* overlay_id;  // game.id: owns only this title's compiled overlays
 };
 
 static const GameDef kGames[] = {
-    {"armored-core", "Armored Core", "AC1", "games/armored-core"},
-    {"project-phantasma", "Project Phantasma", "ArmoredCoreProjectPhantasma", "games/project-phantasma"},
-    {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena"},
+    {"armored-core", "Armored Core", "AC1", "games/armored-core", "SCUS-94182"},
+    {"project-phantasma", "Project Phantasma", "ArmoredCoreProjectPhantasma", "games/project-phantasma", "SLUS-006.70"},
+    {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena", "SLUS-010.30"},
 };
 static const int kGameCount = (int)(sizeof(kGames) / sizeof(kGames[0]));
 static Music::Settings g_music[kGameCount];
@@ -1197,7 +1198,7 @@ static void panel_display(int selected) {
     check_row("Lock to 30 FPS", &c.lock_30fps,
               "Show 30 frames per second at normal speed. A 60 FPS replacement movie plays every other frame and keeps its original duration and sound.");
     ImGui::BeginDisabled(c.lock_30fps != 0);
-    check_row("Frame interpolation", &c.interp, "Unity blends consecutive frames at display refresh. Adds up to one frame of latency and is disabled by the 30 FPS cap.");
+    check_row("Frame interpolation", &c.interp, "Blend subtle motion with up to 50% of the previous frame. Sharp changes use the new frame. The 30 FPS cap disables blending.");
     ImGui::EndDisabled();
 }
 
@@ -1254,7 +1255,10 @@ static void panel_audio() {
     else note("High-quality SPU requires the bundled Enhanced Audio mod.");
 }
 
-static void panel_system() {
+static int g_invalidate_game = -1;
+static std::string g_invalidate_error;
+
+static void panel_system(int selected) {
     CommonSettings& c = g_common;
     heading("SYS", "SYSTEM");
     slider_row("State slot", &c.slot, 1, 12, "%d", "Which of the 12 save-state slots quick save and load use.");
@@ -1265,6 +1269,13 @@ static void panel_system() {
     path_row("BIOS image (empty = bundled OpenBIOS)", c.bios, false, false, "OpenBIOS",
              "Pick a retail BIOS image. Leave it empty to use the bundled OpenBIOS.");
     if (ImGui::Button("Use OpenBIOS")) c.bios[0] = 0;
+    ImGui::Spacing();
+    if (ImGui::Button("Invalidate Build Cache")) {
+        g_invalidate_game = selected;
+        g_invalidate_error.clear();
+    }
+    if (ImGui::IsItemHovered())
+        tooltip("Delete this title's generated C and overlay caches, then open its Generate & rebuild setup.");
 }
 
 static void panel_saves() {
@@ -1698,6 +1709,86 @@ static bool needs_first_run(int g) {
     return !fs::is_regular_file(game, ec);
 }
 
+static bool remove_build_cache_path(const fs::path& path, std::string& error) {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (!ec) return true;
+    error = "Could not remove " + path.string() + ": " + ec.message();
+    return false;
+}
+
+static bool invalidate_build_cache(int g, std::string& error) {
+    static const char* const build_env[] = {
+        "AC1_BUILD_DIR", "ACPP_BUILD_DIR", "ACMOA_BUILD_DIR"
+    };
+    fs::path build_dir;
+    if (const char* custom = std::getenv(build_env[g]); custom && *custom) {
+        build_dir = custom;
+        if (build_dir.is_relative()) build_dir = g_root / build_dir;
+    } else {
+        std::error_code ec;
+        const bool packaged = fs::is_regular_file(g_exe_dir / "setup-files.json", ec);
+        build_dir = packaged ? g_root / "build-release" : g_exe_dir;
+    }
+    fs::path overlay_root = build_dir / "cache";
+    if (const char* configured = std::getenv("PSX_OVERLAY_CACHE_DIR");
+        configured && *configured) {
+        overlay_root = configured;
+        if (overlay_root.is_relative()) overlay_root = g_root / overlay_root;
+    }
+    if (!remove_build_cache_path(g_root / kGames[g].config_rel / "generated", error) ||
+        !remove_build_cache_path(overlay_root / kGames[g].overlay_id, error))
+        return false;
+
+    std::error_code ec;
+    fs::remove(g_root / ".psxrecomp_last_generate", ec);
+    if (ec) {
+        error = "Could not clear the generate marker: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+static void draw_invalidate_build_modal() {
+    if (g_invalidate_game < 0) return;
+    const int game = g_invalidate_game;
+    ImGui::OpenPopup("Invalidate Build Cache?");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("Invalidate Build Cache?", nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::TextWrapped(
+        "This deletes generated game C and compiled overlay caches for %s, "
+        "then opens that title's Generate & rebuild setup.", kGames[game].title);
+    ImGui::Spacing();
+    ImGui::TextColored(kMuted,
+                       "Disc images, saves, settings and the portable compiler are preserved.");
+    if (!g_invalidate_error.empty()) {
+        ImGui::Spacing();
+        ImGui::TextColored(kBad, "%s", g_invalidate_error.c_str());
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("Invalidate & rebuild")) {
+        std::string error;
+        if (invalidate_build_cache(game, error)) {
+            g_invalidate_game = -1;
+            g_launch = game;
+            g_own_launcher = true;
+            ImGui::CloseCurrentPopup();
+        } else {
+            g_invalidate_error = error;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        g_invalidate_game = -1;
+        g_invalidate_error.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 // Draw both symbols at the UI scale without relying on icon fonts.
 static void launch_icon(ImDrawList* draw, ImVec2 c, bool setup) {
     const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
@@ -1967,9 +2058,9 @@ int main(int argc, char** argv) {
 #ifdef __linux__
     if (g_exe_dir == runtime) ac_linux_toolchain(runtime);
 #endif
-    ensure_music_guides();
     const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
     if (!single_title && managed && *managed) return managed_main(argc, argv);
+    ensure_music_guides();
     g_root = find_root();
     for (const auto* serial : {"SCUS-94182", "SLUS-01323", "SLUS-00670", "SLUS-01030"}) {
         const auto pack = g_exe_dir / "mods" / AcPacks::name(serial);
@@ -2420,7 +2511,7 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
             if (tab("System", 5)) {
-                two_panels(panel_system, panel_saves);
+                two_panels([&] { panel_system(selected); }, panel_saves);
                 ImGui::EndTabItem();
             }
 #if defined(__linux__) || defined(_WIN32)
@@ -2507,6 +2598,8 @@ int main(int argc, char** argv) {
             ImGui::PopStyleColor(5);
         }
         ImGui::End();
+
+        draw_invalidate_build_modal();
 
         // Keep the CRT overlay on the dark theme only.
         if (!light) {

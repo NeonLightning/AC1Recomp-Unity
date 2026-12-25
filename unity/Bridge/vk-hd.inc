@@ -3,21 +3,25 @@
 #include "gpu_hd_textures.h"
 #define UNITY_HD_MAX 512
 typedef struct {
-    uint64_t generation,key;
+    uint64_t generation,key,last_use;
+    uint32_t width,height,levels;
+    size_t bytes;
     VkImage img;
     VkDeviceMemory mem;
     VkImageView view;
     VkDescriptorSet set;
 } UnityHD;
 static UnityHD hd[UNITY_HD_MAX+1];
-static unsigned hd_count, hd_batch;
+static unsigned hd_count, hd_batch, hd_last;
+static uint64_t hd_clock;
 static int hd_rect[4],hd_mode;
 static size_t hd_bytes;
 
 static void hd_clear(void) {
     for(unsigned i=1;i<=hd_count;i++)
         release_image(&hd[i].img,&hd[i].mem,&hd[i].view);
-    hd_count=hd_batch=hd_bytes=hd_mode=0;
+    hd_count=hd_batch=hd_bytes=hd_mode=hd_last=0;
+    hd_clock=0;
 }
 static int hd_descriptor(unsigned i,VkImageView view) {
     if (!hd[i].set) {
@@ -34,21 +38,103 @@ static int hd_descriptor(unsigned i,VkImageView view) {
     p_vkUpdateDescriptorSets(s_dev,1,&wr,0,NULL);
     return 1;
 }
+// Cache lookup and upload are consecutive on the render thread. Check the
+// most recent match first, including when switching between native and HD.
+static unsigned hd_find(uint64_t key,uint64_t generation) {
+    if (hd_last && hd[hd_last].key==key && hd[hd_last].generation==generation)
+        return hd_last;
+    for (unsigned i=1;i<=hd_count;i++)
+        if (hd[i].key==key && hd[i].generation==generation) return hd_last=i;
+    return 0;
+}
+static int hd_cached(uint64_t key,uint64_t generation,uint32_t *width,uint32_t *height) {
+    unsigned i=hd_find(key,generation);
+    if (!i) return 0;
+    *width=hd[i].width;
+    *height=hd[i].height;
+    return 1;
+}
+static void hd_make_room(size_t bytes,uint64_t generation) {
+    const size_t budget=256u*1024*1024;
+    if (hd_count<UNITY_HD_MAX && hd_bytes+bytes<=budget) return;
+
+    // Finish commands referencing these descriptors before reusing any slot.
+    // Leave headroom for a few more uploads to amortize the fence.
+    flush_tex_batch();
+    gpu_sync();
+    hd_batch=hd_last=0;
+    const unsigned slots=hd_count==UNITY_HD_MAX ? UNITY_HD_MAX-UNITY_HD_MAX/16 : hd_count;
+    const size_t target=hd_bytes+bytes>budget ? budget-budget/16 : budget;
+    while (hd_count && (hd_count>slots || hd_bytes+bytes>target)) {
+        unsigned oldest=1;
+        for (unsigned j=2;j<=hd_count;j++) {
+            if (hd[j].generation!=generation) { oldest=j; break; }
+            if (hd[j].last_use<hd[oldest].last_use) oldest=j;
+        }
+        UnityHD *victim=&hd[oldest];
+        hd_bytes-=victim->bytes;
+        release_image(&victim->img,&victim->mem,&victim->view);
+        // Move the tail with its descriptor. Recycle the released descriptor
+        // on the next upload instead of allocating another set from the pool.
+        VkDescriptorSet reusable=victim->set;
+        if (oldest!=hd_count) *victim=hd[hd_count];
+        memset(&hd[hd_count],0,sizeof hd[hd_count]);
+        hd[hd_count--].set=reusable;
+    }
+}
+static void hd_transition(VkCommandBuffer cb, VkImage image, unsigned level,
+                          VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier b={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    VkPipelineStageFlags src,dst;
+    layout_access(from,&b.srcAccessMask,&src);
+    layout_access(to,&b.dstAccessMask,&dst);
+    b.image=image; b.oldLayout=from; b.newLayout=to;
+    b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    b.subresourceRange=(VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT,level,1,0,1};
+    p_vkCmdPipelineBarrier(cb,src,dst,0,0,NULL,0,NULL,1,&b);
+}
+static void hd_finish_upload(VkCommandBuffer cb,VkImage image,unsigned levels,int w,int h) {
+    for (unsigned level=1;level<levels;++level) {
+        hd_transition(cb,image,level-1,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        hd_transition(cb,image,level,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit blit={0};
+        blit.srcSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,level-1,0,1};
+        blit.dstSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,level,0,1};
+        blit.srcOffsets[1]=(VkOffset3D){w,h,1};
+        w/=2; h/=2;
+        blit.dstOffsets[1]=(VkOffset3D){w,h,1};
+        p_vkCmdBlitImage(cb,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
+        hd_transition(cb,image,level-1,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    hd_transition(cb,image,levels-1,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
 static unsigned hd_upload(const GpuHdTextureImage *a) {
-    for(unsigned i=1;i<=hd_count;i++)
-        if(hd[i].key==a->cache_key && hd[i].generation==a->generation) return i;
+    unsigned hit=hd_find(a->cache_key,a->generation);
+    if (hit) {
+        hd[hit].last_use=++hd_clock;
+        return hit;
+    }
     size_t bytes=(size_t)a->width*a->height*4;
     if (!a->rgba || !bytes || bytes>128u*1024*1024 || !a->source_width || !a->source_height) return 0;
-    if (hd_count>=UNITY_HD_MAX || hd_bytes+bytes>256u*1024*1024) {
-        flush_tex_batch(); gpu_sync(); hd_clear();
+    unsigned levels=1;
+    VkFormatProperties fp;
+    p_vkGetPhysicalDeviceFormatProperties(s_phys,VK_FORMAT_R8G8B8A8_UNORM,&fp);
+    VkFormatFeatureFlags need=VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT|
+                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (a->alpha_mode!=5 && (fp.optimalTilingFeatures&need)==need) {
+        for (unsigned w=a->width,h=a->height;levels<4 && !((w|h)&1);++levels) {
+            w/=2; h/=2; bytes+=(size_t)w*h*4;
+        }
     }
+    hd_make_room(bytes,a->generation);
     unsigned i=hd_count+1;
     UnityHD *t=hd+i;
-    if (!make_image(VK_FORMAT_R8G8B8A8_UNORM,a->width,a->height,
-        VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_IMAGE_ASPECT_COLOR_BIT,
+    if (!make_image_levels(levels,VK_FORMAT_R8G8B8A8_UNORM,a->width,a->height,
+        VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|(levels>1?VK_IMAGE_USAGE_TRANSFER_SRC_BIT:0),VK_IMAGE_ASPECT_COLOR_BIT,
         &t->img,&t->mem,&t->view)) return 0;
     VkBuffer b; VkDeviceMemory m; void* map;
-    if (!hd_descriptor(i,t->view) || !make_staging(bytes,&b,&m,&map)) {
+    if (!hd_descriptor(i,t->view) || !make_staging((size_t)a->width*a->height*4,&b,&m,&map)) {
         release_image(&t->img,&t->mem,&t->view);
         return 0;
     }
@@ -62,10 +148,14 @@ static unsigned hd_upload(const GpuHdTextureImage *a) {
     region.imageSubresource.layerCount=1;
     region.imageExtent=(VkExtent3D){a->width,a->height,1};
     p_vkCmdCopyBufferToImage(cb,b,t->img,layout,1,&region);
-    img_to(cb,t->img,&layout,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    hd_finish_upload(cb,t->img,levels,a->width,a->height);
+    t->levels=levels;
     end_oneshot(cb);
     defer_staging(b,m);
     t->generation=a->generation; t->key=a->cache_key;
+    t->width=a->width; t->height=a->height; t->bytes=bytes;
+    t->last_use=++hd_clock;
+    hd_last=i;
     hd_bytes+=bytes;
     if (!hd_count) fprintf(stdout,"AC1Unity: Vulkan HD replacement uploaded %ux%u\n",a->width,a->height);
     return ++hd_count;
@@ -74,8 +164,8 @@ static void hd_select(uint16_t page,uint16_t cx,uint16_t cy,const int *limits,in
     GpuHdTextureImage a={0};
     unsigned i=0;
     if (gpu_hd_textures_replacements_enabled() &&
-        gpu_hd_textures_acquire_draw(page,cx,cy,limits,
-            s_tw_mask_x|(s_tw_mask_y<<5)|(s_tw_off_x<<10)|(s_tw_off_y<<15),semi>=0,&a)) {
+        gpu_hd_textures_acquire_cached_draw(page,cx,cy,limits,
+            s_tw_mask_x|(s_tw_mask_y<<5)|(s_tw_off_x<<10)|(s_tw_off_y<<15),semi>=0,&a,hd_cached)) {
         i=hd_upload(&a);
         if (i) gpu_hd_textures_note_applied();
     }

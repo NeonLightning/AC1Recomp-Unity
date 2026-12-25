@@ -88,6 +88,40 @@ public sealed class AC1Session : IDisposable
     readonly object gate = new object();
     byte[] pending;
     bool ready;
+    long readyAt;
+    public double FrameArrival { get; private set; }
+    public static double Clock => (double)Stopwatch.GetTimestamp()/Stopwatch.Frequency;
+    int overwritten;
+    bool pace, waiting;
+    // Count complete frames replaced before Unity consumed them. Timeouts and
+    // explicit repeats from the host do not publish a bank.
+    void PublishBank(bool direct, ref int next)
+    {
+        long arrived=Stopwatch.GetTimestamp();
+        // At 60 Hz the worker can beat Update by a few milliseconds. Both
+        // banks are complete here. Let Update finish with the old one before
+        // recycling it, without ever blocking the game or Unity main thread.
+        if (ready && direct && pace && !closing) {
+            waiting=true;
+            Monitor.Wait(gate,8);
+            waiting=false;
+        }
+        if (ready) ++overwritten;
+        sceneReady=direct;
+        readyAt=arrived;
+        bank=next;
+        next^=1;
+        ready = true;
+    }
+
+    public int TakeOverwritten()
+    {
+        lock (gate) {
+            int count = overwritten;
+            overwritten = 0;
+            return count;
+        }
+    }
     volatile bool closing;
     public volatile bool Exited;
     ulong held, pressed;
@@ -163,12 +197,7 @@ public sealed class AC1Session : IDisposable
                     break;
                 }
                 if (result == 0) continue;
-                lock (gate) {
-                    sceneReady = true;
-                    bank = next;
-                    next ^= 1;
-                    ready = true;
-                }
+                lock (gate) PublishBank(true,ref next);
             }
         } catch (Exception ex) { Error = ex.Message; }
     }
@@ -238,7 +267,7 @@ public sealed class AC1Session : IDisposable
                     Transport = direct ? "shared memory" : "MIT-SHM";
                     // Publish only complete images. The reader holds gate until
                     // Texture2D has copied its bank, before the host reuses it.
-                    lock (gate) { sceneReady=direct; bank = next; next ^= 1; ready = true; }
+                    lock (gate) PublishBank(direct,ref next);
                 } else {
                     if (frame == null) {
                         frame = new byte[Bytes];
@@ -250,7 +279,9 @@ public sealed class AC1Session : IDisposable
                         var temp = pending;
                         pending = frame;
                         frame = temp;
-                        ready = true;
+                        if (ready) ++overwritten;
+                        readyAt=Stopwatch.GetTimestamp();
+                        ready=true;
                     }
                 }
                 if (direct) continue;
@@ -275,15 +306,18 @@ public sealed class AC1Session : IDisposable
         return true;
     }
 
-    public bool Take(Action<IntPtr,int> upload, Action<byte[]> fallback, Func<IntPtr,int,bool> scene = null)
+    public bool Take(Action<IntPtr,int> upload, Action<byte[]> fallback, Func<IntPtr,int,bool> scene, bool paceFrames)
     {
         lock (gate) {
+            pace=paceFrames;
             if (!ready) return false;
+            FrameArrival=(double)readyAt/Stopwatch.Frequency;
             ReadFrameFormat();
             if (shared == IntPtr.Zero) fallback(pending);
             else if (!sceneReady || scene==null || !scene(shared,bank))
                 upload(IntPtr.Add(shared,bank*Bytes),FrameWidth*FrameHeight*4);
             ready = false;
+            if (waiting) Monitor.Pulse(gate);
             return true;
         }
     }

@@ -72,6 +72,7 @@ psxrecomp_add_game_runtime(psx-armored-core
     # ENABLE_NETPLAY_IF_PRESENT
     # NETPLAY_LOBBY_URL "ws://netplay.retcomm.net:8765"
     ENABLE_SETUP_WIZARD
+    PGXP
     WINDOW_TITLE "AC1"
     DEFAULT_GAME_CONFIG_PATH "games/armored-core/game.toml"
     MAX_PLAYERS 1
@@ -94,6 +95,7 @@ endif()
 psxrecomp_add_game_runtime(psx-project-phantasma
     PRELOADED_MODS_DIR "${PSX_PRELOADED_MODS}"
     ENABLE_SETUP_WIZARD
+    PGXP
     WINDOW_TITLE "Armored Core: Project Phantasma"
     EXE_NAME "ArmoredCoreProjectPhantasma"
     DEFAULT_GAME_CONFIG_PATH "games/project-phantasma/game.toml"
@@ -108,6 +110,7 @@ psxrecomp_add_game_runtime(psx-project-phantasma
 psxrecomp_add_game_runtime(psx-master-of-arena
     PRELOADED_MODS_DIR "${PSX_PRELOADED_MODS}"
     ENABLE_SETUP_WIZARD
+    PGXP
     WINDOW_TITLE "Armored Core: Master of Arena"
     EXE_NAME "ArmoredCoreMasterOfArena"
     DEFAULT_GAME_CONFIG_PATH "games/master-of-arena/game.toml"

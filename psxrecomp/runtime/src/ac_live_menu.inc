@@ -21,6 +21,8 @@ static void live_init() {
     live_setting(Deadzone).value = std::min(50, (controller_deadzone * 100 + 16383) / 32767);
     live_setting(Lock30).value = ac_lock_30fps.load();
     live_setting(LowLatency).value = g_low_latency_input;
+    if (g_player_mouse_aim)
+        live_setting(MouseAimSensitivity).value = std::clamp(g_player_mouse_aim_sensitivity, 25, 200);
     if (ac_analog_layout && dual_analog_buttons_offered)
         live_setting(Proportional).value = ac_native_analog != nullptr;
     double speed = manual_fast_forward_multiplier();
@@ -70,7 +72,8 @@ static bool live_enabled(int id) {
         return mh_state_available() && !sio1_link_active && !psx_rewind_title_blocked() &&
                (id == Rewind || live_setting(Rewind).value == 1);
     if (cheat(id) && live_setting(EnableCheats).value != 1) return false;
-    if (id == EnableCheats || cheat(id) || id == Proportional || id == Speed || id == Toggle)
+    if (id == EnableCheats || cheat(id) || id == Proportional || id == MouseAimSensitivity ||
+        id == Speed || id == Toggle)
         if (psx_netplay_active() || sio1_link_active) return false;
     if (id == Proportional) {
         const int posted = g_ovl_sess_dual_analog.load();
@@ -120,6 +123,18 @@ static void live_service() {
             break;
         case Deadzone:
             controller_deadzone = g_players[0].deadzone = v * 32767 / 100;
+            break;
+        case MouseAimSensitivity:
+            g_player_mouse_aim_sensitivity = std::clamp(v, 25, 200);
+            if (!g_overlay_settings_path.empty()) {
+                PSXRecompV4::UserSettings settings =
+                    PSXRecompV4::load_user_settings(g_overlay_settings_path);
+                if (!settings.parse_error) {
+                    settings.extra_player_settings["controller.mouse_aim_sensitivity"] =
+                        std::to_string(g_player_mouse_aim_sensitivity);
+                    (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, settings);
+                }
+            }
             break;
         case Proportional:
             ac_native_analog = v ? ac_analog_layout : nullptr;

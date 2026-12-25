@@ -4930,6 +4930,18 @@ void draw_system_controls(LauncherModel* m, const LauncherTheme& th) {
                 "Uses existing generated C (no setup wizard).");
         }
     }
+
+    if (is_psx && m->invalidate_build_cb) {
+        ImGui::Dummy(ImVec2(0, px(8)));
+        if (m->setup_preparing) ImGui::BeginDisabled();
+        if (ImGui::Button(ui_text("Invalidate Build Cache"), ImVec2(0, btn_h)))
+            launcher_model_request_build_invalidation(m);
+        if (m->setup_preparing) {
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("A build job is already running.");
+        }
+    }
     ImGui::PopStyleVar();
 }
 void panel_system_draw(LauncherModel* m, const LauncherTheme* th) {
@@ -14130,6 +14142,33 @@ void draw_pgo_confirm_modal(LauncherModel* m, const LauncherTheme& th) {
     ImGui::EndPopup();
 }
 
+void draw_build_invalidation_confirm_modal(LauncherModel* m, const LauncherTheme& th) {
+    if (m->build_invalidation_confirm_open)
+        ImGui::OpenPopup("Invalidate Build Cache?");
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("Invalidate Build Cache?", nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + px(460));
+    ImGui::TextWrapped(
+        "This deletes generated game C and compiled overlay caches, then "
+        "starts Generate & rebuild when the disc and build tools are ready.");
+    ImGui::Dummy(ImVec2(0, px(8)));
+    ImGui::TextColored(col(th.text_muted),
+                       "Disc images, saves, settings and the portable compiler "
+                       "are preserved.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, px(12)));
+    if (ImGui::Button("Invalidate & rebuild", ImVec2(px(180), px(32))))
+        launcher_model_build_invalidation_accept(m);
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(px(100), px(32))))
+        launcher_model_build_invalidation_cancel(m);
+    if (!m->build_invalidation_confirm_open) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void draw_fmv_timing_confirm_modal(LauncherModel* m, const LauncherTheme& th) {
     if (m->fmv_timing_confirm_open)
         ImGui::OpenPopup("Apply FMV Timing Opt?");
@@ -14440,6 +14479,7 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
     draw_bios_confirm_modal(m, th);
     draw_bios_play_modal(m, th);
     draw_pgo_confirm_modal(m, th);
+    draw_build_invalidation_confirm_modal(m, th);
     draw_fmv_timing_confirm_modal(m, th);
     draw_standalone_builtin_rom_picker(m, th);
     draw_skip_modal(m);

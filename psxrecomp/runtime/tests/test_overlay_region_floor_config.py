@@ -31,4 +31,12 @@ assert "0x00010000u" in window, "config floor must keep the kernel-window clamp"
 assert "build_toolchain_cmd(\"gcc\")" in MAIN, "bundled toolchain must be able to drive gcc"
 assert "build_toolchain_cmd(\"tcc\")" in MAIN
 assert "(deferred_has_overlay_ac || tk_present)" in MAIN, "gcc availability must count the bundle"
-print("overlay_region_floor config + bundled-gcc guards: OK")
+assert 'std::getenv("PSX_OVERLAY_CACHE_DIR")' in MAIN, "stable AppImage cache root must reach the loader"
+assert '" --out-dir " + cmd_quote(cache_dir)' in MAIN, "compiler and loader must share the selected cache"
+assert '" --jobs 2"' in MAIN, "live overlay compilation must leave CPU headroom"
+startup = MAIN.index("autocompile_configure(ac_cmd->c_str()")
+assert "autocompile_request();" in MAIN[startup:startup + 900], "known captures must prewarm at game initialization"
+APPIMAGE = (ROOT.parent / "scripts/build_appimage.sh").read_text(encoding="utf-8")
+assert 'export PSX_OVERLAY_CACHE_DIR="\\$TOOLS/overlays/cache"' in APPIMAGE
+assert 'export PSX_OVERLAY_CAPTURE_ROOT="\\$TOOLS/overlays/captures"' in APPIMAGE
+print("overlay cache policy + bundled-gcc guards: OK")

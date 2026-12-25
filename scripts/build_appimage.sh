@@ -97,7 +97,17 @@ APPDIR=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
 PAYLOAD="\$APPDIR/usr/share/${NAME}"
 # CMake caches absolute paths. AppImage mount points change on every run,
 # and the setup process can outlive the launcher that owns the mount.
-TOOLS="\${XDG_CACHE_HOME:-\${HOME:?HOME must be set}/.cache}/ACRecomp"
+# RecompLauncher owns all persistent game data under RECOMPLAUNCHER_DATA.
+if [ -n "\${RECOMPLAUNCHER_DATA:-}" ]; then
+    TOOLS="\$RECOMPLAUNCHER_DATA/cache/ACRecomp"
+else
+    TOOLS="\${XDG_CACHE_HOME:-\${HOME:?HOME must be set}/.cache}/ACRecomp"
+fi
+# Compiled overlays and their capture history survive versioned project dirs.
+# The existing game/codegen/config/flavor keys still prevent stale shard reuse.
+export PSX_OVERLAY_CACHE_DIR="\$TOOLS/overlays/cache"
+export PSX_OVERLAY_CAPTURE_ROOT="\$TOOLS/overlays/captures"
+mkdir -p "\$PSX_OVERLAY_CACHE_DIR" "\$PSX_OVERLAY_CAPTURE_ROOT"
 SDK="\$TOOLS/toolchain-${TOOL_ID}"
 if [ ! -d "\$SDK" ]; then
     mkdir -p "\$TOOLS"
@@ -119,6 +129,8 @@ export CMAKE="\$SDK/bin/cmake" PKG_CONFIG_LIBDIR="\$SDK/deps/lib/pkgconfig"
 export LD_LIBRARY_PATH="\$SDK/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 if [ -n "\${RECOMPLAUNCHER_DATA:-}" ]; then
     export LD_LIBRARY_PATH="\$APPDIR/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+    # Managed games resolve settings and overlay tools beside their own executable.
+    unset APPIMAGE
     exec "\$PAYLOAD/project/ArmoredCoreLauncher" "\$@"
 fi
 CONFIG_HOME="\${XDG_CONFIG_HOME:-\${HOME:?HOME must be set}/.config}"
@@ -136,8 +148,14 @@ if [ ! -f "\$SOURCE/CMakeLists.txt" ]; then
     fi
 fi
 
-# Keep all generated game code, settings, cards, captures and build output in
-# this writable XDG project. Old AppImage sidecar data is intentionally ignored.
+# Import legacy compiled shards without overwriting anything already in the
+# stable cache. Capture JSON has no game ID, so it stays in place rather
+# than risking attribution to the wrong title; new captures use the stable root.
+if [ -d "\$SOURCE/build-release/cache" ]; then
+    cp -an "\$SOURCE/build-release/cache/." "\$PSX_OVERLAY_CACHE_DIR/"
+fi
+# Keep generated game code, settings, cards and build output in this writable
+# XDG project. Old AppImage sidecar data is intentionally ignored.
 mkdir -p "\$SOURCE/games/armored-core/disc" \
          "\$SOURCE/games/project-phantasma/disc" \
          "\$SOURCE/games/master-of-arena/disc" \

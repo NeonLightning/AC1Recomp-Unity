@@ -687,6 +687,8 @@ static void present_session_reset(void) {
     gpu_vblank_clear_deferred_present();
 }
 
+static void runtime_perf_enable_for_overlay();
+
 static int fps_telemetry_enabled(void) {
     if (s_fps_telemetry_enabled < 0) {
         const char *e = std::getenv("PSX_FPS_TELEMETRY");
@@ -698,6 +700,7 @@ static int fps_telemetry_enabled(void) {
 static void fps_telemetry_toggle(void) {
     const int enabled = fps_telemetry_enabled() ? 0 : 1;
     s_fps_telemetry_enabled = enabled;
+    if (enabled) runtime_perf_enable_for_overlay();
     s_fps_last_time = 0;
     s_fps_last_frame = 0;
     if (!enabled && sdl_window && !s_fps_base_title.empty())
@@ -705,7 +708,7 @@ static void fps_telemetry_toggle(void) {
     if (!enabled)
         host_osd_set_status(NULL);
     s_fps_base_title.clear();
-    host_osd_push(enabled ? "FPS readout on" : "FPS readout off", 1500);
+    host_osd_push(enabled ? "Performance log on" : "Performance log off", 1500);
 }
 
 /* Hold-to-act host hotkeys must not fire while the game window does not hold
@@ -1133,6 +1136,8 @@ static std::atomic<int> g_ovl_sess_hard_lock{-1};
 static int g_player_mouse_left_action=7;
 static int g_player_mouse_right_action=5;
 static int g_player_mouse_middle_action=13;
+static bool g_player_mouse_aim=false;
+static int g_player_mouse_aim_sensitivity=100;
 static bool ac_hard_lock_user_pref = false;
 static AcHardLock::Session ac_hard_lock;
 static AcHardLock::HostControls ac_hard_lock_input;
@@ -3519,12 +3524,29 @@ static std::filesystem::path resolve_overlay_compiler_path(
         if (entries.bad() || !compiler_listed) reject(manifest);
         return compiler;
     }
-    if (configured.empty()) return {};
+    const auto shared_clang = [] {
+        /* A freshly staged package has no compiler.txt until its first
+         * rebuild. An absolute compiler.txt path can also go stale after
+         * relocating a product or its XDG cache. In either case, use the
+         * active bundled setup toolchain instead of host GCC or TinyCC. */
+        const char* shared = std::getenv("RETCOMM_TOOLCHAIN_DIR");
+        if (!shared || !*shared) return std::filesystem::path();
+#ifdef _WIN32
+        std::filesystem::path clang = std::filesystem::path(shared) / "bin" / "clang.exe";
+#else
+        std::filesystem::path clang = std::filesystem::path(shared) / "bin" / "clang";
+#endif
+        std::error_code error;
+        return std::filesystem::is_regular_file(clang, error) && !error
+            ? clang : std::filesystem::path();
+    };
+    if (configured.empty()) return shared_clang();
     std::filesystem::path path(configured);
     if (path.is_relative()) path = toolchain / path;
     std::error_code error;
     path = std::filesystem::absolute(path, error).lexically_normal();
-    if (error || !std::filesystem::is_regular_file(path, error)) return {};
+    if (error || !std::filesystem::is_regular_file(path, error))
+        return path.is_absolute() ? shared_clang() : std::filesystem::path();
     return path;
 }
 
@@ -4209,6 +4231,20 @@ static int host_driver_vsync_unreliable(void) {
         cached = 1;
         return cached;
     }
+    /* Wayland and Xwayland: the compositor owns presentation and a driver
+     * swap interval can delay frames below the guest rate. On AC1's 24-bit
+     * FMV, driver vsync held swaps to ~57-58 Hz; the SPU then produced only
+     * ~42.5 kHz while the DRC pulled 44.1 kHz and the ring drained to
+     * underruns. Immediate swaps under the wall-clock pacer held 60.0 Hz
+     * and a stable ring. */
+    {
+        const char *session = std::getenv("XDG_SESSION_TYPE");
+        if (std::getenv("WAYLAND_DISPLAY") ||
+            (session && std::strcmp(session, "wayland") == 0)) {
+            cached = 1;
+            return cached;
+        }
+    }
     cached = 0;
     if (FILE *f = std::fopen("/proc/version", "rb")) {
         char buf[512];
@@ -4332,7 +4368,7 @@ static void log_present_cadence(void) {
 #ifdef _WIN32
                             "Windows GL, NVIDIA render thread: DWM composes"
 #else
-                            "under WSL"
+                            "under WSL or Wayland/Xwayland"
 #endif
                             );
             } else if (present_effective_swap_interval() != 0) {
@@ -4896,10 +4932,6 @@ static bool runtime_perf_parse_window(const char *text, uint64_t *start,
 static void runtime_perf_init() {
     if (g_runtime_perf.initialized) return;
     g_runtime_perf.initialized = true;
-    const char *enabled = std::getenv("PSX_RUNTIME_PERF_DIAG");
-    g_runtime_perf.enabled = enabled && enabled[0] && enabled[0] != '0';
-    if (!g_runtime_perf.enabled) return;
-
     g_runtime_perf.frequency = SDL_GetPerformanceFrequency();
     if (!g_runtime_perf.frequency) g_runtime_perf.frequency = 1;
     if (const char *interval = std::getenv("PSX_RUNTIME_PERF_DIAG_MS")) {
@@ -4926,6 +4958,9 @@ static void runtime_perf_init() {
                 "(expected start:end, start >= 1, end > start)\n", window);
         }
     }
+    const char *enabled = std::getenv("PSX_RUNTIME_PERF_DIAG");
+    g_runtime_perf.enabled = enabled && enabled[0] && enabled[0] != '0';
+    if (!g_runtime_perf.enabled) return;
     std::fprintf(stdout, "psxrecomp: runtime perf diagnostics enabled: interval=%u ms",
                  g_runtime_perf.interval_ms);
     if (g_runtime_perf.bench_configured)
@@ -4933,6 +4968,15 @@ static void runtime_perf_init() {
                      (unsigned long long)g_runtime_perf.bench_start_frame,
                      (unsigned long long)g_runtime_perf.bench_end_frame);
     std::fprintf(stdout, "\n");
+    std::fflush(stdout);
+}
+
+static void runtime_perf_enable_for_overlay() {
+    runtime_perf_init();
+    if (g_runtime_perf.enabled) return;
+    g_runtime_perf.enabled = true;
+    g_runtime_perf.last_frame_exit_counter = 0;
+    std::fprintf(stdout, "psxrecomp: full performance log enabled by F\n");
     std::fflush(stdout);
 }
 
@@ -10199,7 +10243,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 const char *title = SDL_GetWindowTitle(sdl_window);
                 if (title) s_fps_base_title = title;
             }
-        } else if (frequency && now - s_fps_last_time >= frequency) {
+        } else if (frequency && now - s_fps_last_time >= frequency / 2) {
             const double seconds = (double)(now - s_fps_last_time) / (double)frequency;
             const double fps = (double)(s_frame_count - s_fps_last_frame) / seconds;
             const double speed = fps / guest_video_standard_hz();
@@ -20955,11 +20999,26 @@ int main(int argc, char** argv) {
      * launcher can open immediately and init overlaps with UI time. Join before
      * guest boot. When the launcher is skipped, the join still runs below. */
     std::thread overlay_init_thread;
+    bool prewarm_overlays = false;
     std::exception_ptr overlay_init_exc;
     auto run_deferred_overlay_init = [&]() {
         PSXRecompV4::HostLaunchTimingScope timing(HOST_LAUNCH_OVERLAY_WORKER);
         std::filesystem::path exe_dir = exe_dir_from_argv(argv[0]);
-        std::string cache_dir = (exe_dir / "cache").string();
+        std::filesystem::path cache_path = exe_dir / "cache";
+        if (const char* configured = std::getenv("PSX_OVERLAY_CACHE_DIR");
+            configured && configured[0]) {
+            cache_path = configured;
+            if (!PSXRecompV4::host_path_is_absolute(cache_path))
+                cache_path = deferred_overlay_project_root / cache_path;
+        }
+        std::error_code cache_ec;
+        std::filesystem::create_directories(cache_path, cache_ec);
+        if (cache_ec) {
+            std::fprintf(stderr, "psxrecomp: cannot create overlay cache %s: %s; using executable cache\n",
+                         cache_path.string().c_str(), cache_ec.message().c_str());
+            cache_path = exe_dir / "cache";
+        }
+        const std::string cache_dir = cache_path.lexically_normal().string();
         std::filesystem::path captures_path =
             resolve_overlay_capture_path(deferred_overlay_project_root, exe_dir, game_id);
         if (!overlay_capture_set_path(captures_path.string().c_str())) {
@@ -21087,7 +21146,8 @@ int main(int argc, char** argv) {
                 " --recompiler " + cmd_quote((tk_dir / tk_recompiler).string()) +
                 " --runtime-include " + cmd_quote((tk_dir / "include").string()) +
                 " --project-root " + cmd_quote(tk_dir.string()) +
-                " --out-dir " + cmd_quote((tk_xd / "cache").string()) +
+                " --out-dir " + cmd_quote(cache_dir) +
+                " --jobs 2" +
                 (g_psx_cps_mode ? " --cps" : "") +
                 " --compiler " + compiler;
             if (std::string(compiler) == "gcc" && !tk_compiler.empty())
@@ -21154,6 +21214,11 @@ int main(int argc, char** argv) {
             }
             autocompile_configure(ac_cmd->c_str(), ac_cwd.c_str());
             overlay_autocapture_set_enabled(1);
+            std::error_code captures_ec;
+            if (std::filesystem::is_regular_file(captures_path, captures_ec) &&
+                !captures_ec && std::filesystem::file_size(captures_path, captures_ec) > 2 &&
+                !captures_ec)
+                prewarm_overlays = true;
             std::fprintf(stdout,
                 "psxrecomp: overlay autocompile enabled (%s); cache=%s; captures=%s\n",
                 overlay_backend_name(eff), cache_dir.c_str(),
@@ -22225,6 +22290,11 @@ int main(int argc, char** argv) {
         }
         timing.success();
     }
+
+    // Linux delivers PDEATHSIG when the spawning thread exits. Start the
+    // compiler on the game thread after joining the cache initializer.
+    if (prewarm_overlays)
+        autocompile_request();
 
     if (game_config_path || disc_override_path || !resolved_disc.empty()) {
         /* The disc check shows its own box for an image it cannot open or

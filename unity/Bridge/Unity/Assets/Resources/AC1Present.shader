@@ -16,7 +16,13 @@ Shader "Hidden/AC1Present" {
             float4 sampleFrame(float2 uv) {
                 float4 current=tex2D(_Game,uv);
                 if (_Blend>=1) return current;
-                return lerp(tex2D(_Previous,uv),current,_Blend);
+                float4 previous=tex2D(_Previous,uv);
+                // Attenuate history at moving silhouettes, HUD edges and flashes.
+                // Use the largest channel change so saturated colors count too.
+                float3 delta=abs(current.rgb-previous.rgb);
+                float change=max(delta.r,max(delta.g,delta.b));
+                float history=(1.0-_Blend)*(1.0-smoothstep(0.04,0.24,change));
+                return lerp(current,previous,history);
             }
             #ifdef AC1_MOVIE
             float _MovieFilter;

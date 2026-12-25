@@ -5051,6 +5051,86 @@ static int write_windows_deferred_rebuild_helper(int force_pgo,
 }
 #endif
 
+static int host_invalidate_build(char* err_msg, size_t err_cap) {
+    char generated_rel[512];
+    char generated_dir[1100];
+    char overlay_root[1200];
+    char overlay_cache[1400];
+    const char* marker;
+    const char* slash;
+    size_t generated_len;
+
+    if (!g_ready || !g_cfg || !g_project_root[0] || !g_build_dir[0]) {
+        snprintf(err_msg, err_cap, "The build environment is not available.");
+        return 0;
+    }
+
+    /* The marker selects this title's generated directory. Never turn a
+     * malformed configuration into a recursive delete outside generated/. */
+    marker = g_cfg->gen_marker_relpath;
+    slash = marker ? strrchr(marker, '/') : NULL;
+    if (!marker || !marker[0] || strstr(marker, "..") || !slash ||
+        slash - marker < 9 || strcmp(slash - 9, "generated") != 0 ||
+        (slash - marker > 9 && slash[-10] != '/')) {
+        snprintf(err_msg, err_cap, "The generated-source location is invalid.");
+        return 0;
+    }
+    generated_len = (size_t)(slash - marker);
+    if (generated_len >= sizeof(generated_rel)) {
+        snprintf(err_msg, err_cap, "The build cache path is too long.");
+        return 0;
+    }
+    snprintf(generated_rel, sizeof(generated_rel), "%.*s",
+             (int)generated_len, marker);
+    if (!join_path(generated_dir, sizeof(generated_dir), g_project_root,
+                   generated_rel)) {
+        snprintf(err_msg, err_cap, "The generated-source path is too long.");
+        return 0;
+    }
+
+    {
+        const char* configured = getenv("PSX_OVERLAY_CACHE_DIR");
+        if (configured && configured[0]) {
+            if (host_path_is_absolute(configured))
+                snprintf(overlay_root, sizeof(overlay_root), "%s", configured);
+            else if (!join_path(overlay_root, sizeof(overlay_root), g_project_root,
+                                configured)) {
+                snprintf(err_msg, err_cap, "The build cache path is too long.");
+                return 0;
+            }
+        } else if (!join_path(overlay_root, sizeof(overlay_root), g_build_dir, "cache")) {
+            snprintf(err_msg, err_cap, "The build cache path is too long.");
+            return 0;
+        }
+    }
+    if (g_cfg->game_id && g_cfg->game_id[0]) {
+        const char* p;
+        for (p = g_cfg->game_id; *p; ++p) {
+            if (*p == '/' || *p == '\\' || *p == ':' ||
+                (*p == '.' && p[1] == '.')) {
+                snprintf(err_msg, err_cap, "The overlay cache identity is invalid.");
+                return 0;
+            }
+        }
+        if (!join_path(overlay_cache, sizeof(overlay_cache), overlay_root,
+                       g_cfg->game_id)) {
+            snprintf(err_msg, err_cap, "The build cache path is too long.");
+            return 0;
+        }
+    } else {
+        snprintf(overlay_cache, sizeof(overlay_cache), "%s", overlay_root);
+    }
+
+    if ((path_is_dir(generated_dir) && !rmtree_path(generated_dir)) ||
+        (path_is_dir(overlay_cache) && !rmtree_path(overlay_cache))) {
+        snprintf(err_msg, err_cap,
+                 "Could not remove all generated sources and overlay caches.");
+        return 0;
+    }
+    host_clear_generate_stamp();
+    return 1;
+}
+
 static int host_rebuild_game_ex(const char* disc_path, int force_pgo,
                                 char* out_exe_path, size_t out_cap,
                                 char* err_msg, size_t err_cap,
@@ -5708,6 +5788,7 @@ void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
         gi->rebuild_success_status = "Build complete — restarting…";
 #endif
         gi->rebuild_with_progress = host_rebuild_game;
+        gi->invalidate_build = host_invalidate_build;
         gi->rebuild_after_prepare = 1;
         gi->relaunch_after_rebuild = 1;
         gi->setup_needs_toolchain = 1;

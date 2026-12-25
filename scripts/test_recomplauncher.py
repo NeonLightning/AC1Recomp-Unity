@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -32,10 +33,36 @@ class ManagedLaunch(unittest.TestCase):
             result = adapter.main()
             return result, child.call_args
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux AppImage')
+    def test_managed_apprun_exposes_data_root_without_image_override(self):
+        source = (ROOT / 'scripts/build_appimage.sh').read_text()
+        start = source.index('cat >"${TEMP}/AppRun" <<EOF')
+        end = source.index('\nEOF', start) + 4
+        env = dict(os.environ, TEMP=str(self.root), NAME='kit', TOOL_ID='test',
+                   VERSION='test', BUILD_ID='test', APPIMAGE='/other/path/test.AppImage')
+        subprocess.run(['bash', '-eu', '-c', source[start:end]], env=env, check=True)
+        launcher = self.root / 'usr/share/kit/project/ArmoredCoreLauncher'
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text('#!/bin/sh\nset -eu\ntest -z "${APPIMAGE:-}"\n'
+                            'echo "$RECOMPLAUNCHER_DATA"\necho "$RETCOMM_TOOLCHAIN_DIR"\n')
+        launcher.chmod(0o755)
+        sdk = self.data / 'cache/ACRecomp/toolchain-test'
+        sdk.mkdir(parents=True)
+        result = subprocess.check_output(['sh', self.root / 'AppRun'], env=env, text=True)
+        self.assertEqual(result.splitlines(), [str(self.data), str(sdk)])
+
     def test_pack(self):
+        self.assertEqual(PROFILE['repo'], 'NeonLightning/AC1Recomp-Unity')
+        self.assertNotIn('retroachievements', PROFILE)
         self.assertEqual(PROFILE['saves'], ['{data}/saves'])
         self.assertEqual(PROFILE['prepare']['done'], ['{data}/games/prepared.json'])
         self.assertTrue(PROFILE['prepare']['keeps_copy'])
+        for operation in ('start', 'prepare'):
+            programs = PROFILE[operation]['program']
+            self.assertIn('AC1Recomp-x86_64.AppImage', programs)
+            self.assertNotIn('AppRun', programs)
+            self.assertLess(programs.index('AC1Recomp-x86_64.AppImage'),
+                            programs.index('ArmoredCoreLauncher'))
         inputs = {row['id']: row for row in PROFILE['inputs']}
         self.assertEqual(len(inputs), 4)
         ready = {}

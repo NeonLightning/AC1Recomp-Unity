@@ -46,18 +46,28 @@ def compact_toolchain(root, windows):
             shutil.rmtree(root / (arch + "-w64-mingw32"))
         resources = root / "lib/clang/22/lib"
         shutil.rmtree(resources / "linux")
+        runtime_keep = {"libclang_rt.builtins-x86_64.a",
+                        "libclang_rt.profile-x86_64.a"}
         for lib in (resources / "windows").glob("*.a"):
-            if not lib.name.endswith("-x86_64.a") or "fuzzer" in lib.name:
+            if lib.name not in runtime_keep:
                 lib.unlink()
-        for pattern in ("lldb*.exe", "liblldb.dll", "clangd.exe", "clang-tidy.exe"):
+        for pattern in ("lldb*.exe", "liblldb.dll", "clangd.exe", "clang-tidy.exe",
+                        "llvm-cov.exe", "llvm-pdbutil.exe", "llvm-objdump.exe",
+                        "llvm-readelf.exe", "llvm-readobj.exe", "widl.exe",
+                        "*-w64-mingw32-widl.exe", "*-w64-mingw32uwp-widl.exe",
+                        "libclang_rt.asan_dynamic-*.dll"):
             for path in (root / "bin").glob(pattern):
                 path.unlink()
-        # The offline interpreter uses the standard library, never pip.
+        # The offline interpreter uses the standard library, never pip or Tk.
         for path in (root / "python/Lib/site-packages").glob("pip*"):
             shutil.rmtree(path)
         shutil.rmtree(root / "python/Lib/ensurepip")
         for path in (root / "python/Lib").rglob("__pycache__"):
             shutil.rmtree(path)
+        shutil.rmtree(root / "python/tcl", ignore_errors=True)
+        shutil.rmtree(root / "python/Lib/tkinter", ignore_errors=True)
+        for path in (root / "python/DLLs").glob("_tkinter*.pyd"):
+            path.unlink()
     else:
         for name in ("clang", "ld.lld", "llvm-nm", "llvm-ar", "llvm-objcopy"):
             strip_binary(root / "bin" / name, False)

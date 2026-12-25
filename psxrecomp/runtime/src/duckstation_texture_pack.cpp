@@ -178,7 +178,7 @@ struct MatchCache {
     int st, status;
     std::vector<DuckTextureMatch> results;
 };
-struct Image { std::vector<uint8_t> rgba; uint32_t w = 0, h = 0; };
+using Image = DecodedTextureImage;
 struct Lease { std::shared_ptr<Image> image; };
 enum class DecodeStatus { Queued, Loading, Ready, Failed };
 struct Decode {
@@ -251,7 +251,7 @@ struct Worker {
                 if (it->second.status == DecodeStatus::Ready && !it->second.pinned &&
                     (candidate == decoded.end() || it->second.use < candidate->second.use)) candidate = it;
             if (candidate == decoded.end()) break;
-            used -= candidate->second.image->rgba.size();
+            used -= candidate->second.image->byte_size();
             ++decode_evictions;
             decoded.erase(candidate);
         }
@@ -291,17 +291,16 @@ void worker_main(Worker* w) {
                     DecodedTextureImage decoded; std::string error;
                     if (input.read(reinterpret_cast<char*>(encoded.data()), length) &&
                         texture_image_decode(encoded.data(),encoded.size(),budget,decoded,error)) {
-                        image = std::make_shared<Image>(); image->w = decoded.width; image->h = decoded.height;
-                        image->rgba = std::move(decoded.rgba);
+                        image = std::make_shared<Image>(std::move(decoded));
                     }
                 }
             } catch (...) { image.reset(); }
             std::lock_guard<std::mutex> lock(w->mutex);
             auto it = w->decoded.find(id);
             if (it == w->decoded.end()) continue;
-            if (image) w->evict(image->rgba.size());
-            if (!image || w->used + image->rgba.size() > w->budget) { it->second.status = DecodeStatus::Failed; continue; }
-            w->used += image->rgba.size(); it->second.image = std::move(image);
+            if (image) w->evict(image->byte_size());
+            if (!image || w->used + image->byte_size() > w->budget) { it->second.status = DecodeStatus::Failed; continue; }
+            w->used += image->byte_size(); it->second.image = std::move(image);
             ++w->decoded_images;
             it->second.status = DecodeStatus::Ready; it->second.use = ++w->tick;
         } else {
@@ -319,7 +318,7 @@ void worker_main(Worker* w) {
                 bool success = false;
                 try {
                     std::lock_guard<std::mutex> write_lock(png_writer_mutex);
-                    success = png_write_rgba(file,dump.image->rgba.data(),dump.image->w,dump.image->h) != 0;
+                    success = png_write_rgba(file,dump.image->rgba.get(),dump.image->width,dump.image->height) != 0;
                 } catch (...) { std::fclose(file); throw; }
                 if (std::fclose(file) != 0 || !success) throw std::runtime_error("cannot write texture dump PNG");
                 publish_exclusive(temporary,dump.path);
@@ -334,7 +333,7 @@ void worker_main(Worker* w) {
             }
             {
                 std::lock_guard<std::mutex> lock(w->mutex);
-                w->dump_bytes -= dump.image->rgba.size(); w->dump_busy = false;
+                w->dump_bytes -= dump.image->byte_size(); w->dump_busy = false;
             }
             w->wake.notify_all();
         }
@@ -515,7 +514,7 @@ bool enqueue_dump(DuckTexturePack& p, const std::string& name, std::shared_ptr<I
     Worker& w = p.worker;
     std::unique_lock<std::mutex> lock(w.mutex);
     if (!w.thread.joinable()) w.thread = std::thread(worker_main,&w);
-    const size_t bytes = image->rgba.size();
+    const size_t bytes = image->byte_size();
     w.wake.wait(lock,[&] { return !w.dump_error.empty() ||
         (w.dump_queue.size() < kMaxDumpQueue && w.dump_bytes+bytes <= kMaxDumpBytes); });
     if (!w.dump_error.empty()) { p.lifecycle_error = w.dump_error; return false; }
@@ -572,16 +571,16 @@ bool finalize_source(DuckTexturePack& p, Source& source, bool keep_observations 
         }
         const std::string name = stem(key);
         if (name.empty() || p.dump_history->names.count(name)) continue;
-        auto image = std::make_shared<Image>(); image->w = key.width; image->h = key.height;
-        image->rgba.resize(size_t(image->w)*image->h*4);
-        for (unsigned y = 0; y < image->h; ++y) for (unsigned x = 0; x < image->w; ++x) {
+        auto image = std::make_shared<Image>(); image->width = key.width; image->height = key.height;
+        image->allocate();
+        for (unsigned y = 0; y < image->height; ++y) for (unsigned x = 0; x < image->width; ++x) {
             uint16_t color = source.words[size_t(crop.y+y)*source.rect.w+crop.x+x/ppw];
             if (record.depth < 2) {
                 const unsigned bits = record.depth == 0 ? 4 : 8;
                 const unsigned index = (color>>((x%ppw)*bits))&(record.depth == 0 ? 15 : 255);
                 color = record.palette[index];
             }
-            uint8_t* pixel = image->rgba.data()+(size_t(y)*image->w+x)*4;
+            uint8_t* pixel = image->rgba.get()+(size_t(y)*image->width+x)*4;
             for (unsigned c = 0; c < 3; ++c) pixel[c] = static_cast<uint8_t>((((color>>(5*c))&31)*255+15)/31);
             pixel[3] = p.config.dump_texture_force_alpha_channel ? 255 : color == 0 ? 0 :
                 key.semitransparent && (color&0x8000) ? 143 : 255;
@@ -1025,6 +1024,23 @@ int duck_texture_pack_match_draw(DuckTexturePack* p, const HdTextureDrawQuery* q
     if (winner == size_t(-1)) return HD_TEXTURE_LOOKUP_NONE;
     *out = parts[winner]; return HD_TEXTURE_LOOKUP_FOUND;
 }
+int duck_texture_pack_uniform_scale(DuckTexturePack* p, const DuckTextureMatch* parts, size_t count) {
+    if (!p || !parts || !count) return 0;
+    auto& w = p->worker;
+    std::lock_guard<std::mutex> lock(w.mutex);
+    uint32_t sx = 0, sy = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& m = parts[i];
+        const auto it = w.decoded.find(m.entry_id);
+        if (it == w.decoded.end() || !it->second.pinned || !it->second.image ||
+            !m.source_width || !m.source_height) return 0;
+        const auto& img = *it->second.image;
+        if (!i) { sx = img.width / m.source_width; sy = img.height / m.source_height; }
+        if (!sx || !sy || img.width != sx * m.source_width || img.height != sy * m.source_height) return 0;
+    }
+    return 1;
+}
+
 int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* q, int st,
                                    DuckTextureMatch* output, size_t capacity, size_t* out_count) {
     if (out_count) *out_count = 0;
@@ -1152,7 +1168,7 @@ int duck_texture_pack_request_decode(DuckTexturePack* p, uint64_t id) {
                 if ((item->second.status == DecodeStatus::Ready || item->second.status == DecodeStatus::Failed) &&
                     !item->second.pinned && (victim == w.decoded.end() || item->second.use < victim->second.use)) victim = item;
             if (victim == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
-            if (victim->second.image) w.used -= victim->second.image->rgba.size();
+            if (victim->second.image) w.used -= victim->second.image->byte_size();
             w.decoded.erase(victim);
         }
         if (!w.thread.joinable()) w.thread = std::thread(worker_main,&w);
@@ -1177,7 +1193,7 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
              * including earlier successful calls or publication prefixes. */
             for (const auto& item : w.decoded)
                 if (item.second.pinned && item.second.image)
-                    r.bytes += item.second.image->rgba.size();
+                    r.bytes += item.second.image->byte_size();
             for (size_t i = 0; i < p->entries.size(); ++i) {
                 if (p->entries[i].ambiguous) continue;
                 ++r.requested;
@@ -1204,9 +1220,15 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             std::ifstream input(fs::u8path(path), std::ios::binary | std::ios::ate);
             const auto length = input ? input.tellg() : std::streampos(-1);
             if (length <= 0 || static_cast<uint64_t>(length) > kMaxEncoded) return;
-            std::vector<uint8_t> encoded(static_cast<size_t>(length));
-            input.seekg(0);
-            if (!input.read(reinterpret_cast<char*>(encoded.data()), length)) return;
+            std::vector<uint8_t> encoded;
+            const auto read_status = tp::read_candidate(input, size_t(length), budget, per_image, encoded,
+                [per_image](const std::vector<uint8_t>& header) -> size_t {
+                    TextureImageProbe info{};
+                    std::string ignored;
+                    if (!texture_image_probe(header.data(), header.size(), per_image, info, ignored)) return 0;
+                    return size_t(info.width) * info.height * 4;
+                });
+            if (read_status != tp::kPending) { status[k] = read_status; return; }
             TextureImageProbe probe; std::string error;
             if (!texture_image_probe(encoded.data(), encoded.size(), per_image, probe, error)) return;
             const size_t need = static_cast<size_t>(probe.width) * probe.height * 4u;
@@ -1217,9 +1239,8 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             } reservation{budget, need};
             DecodedTextureImage decoded;
             if (!texture_image_decode(encoded.data(), encoded.size(), need, decoded, error) ||
-                decoded.rgba.size() != need) return;
-            auto image = std::make_shared<Image>(); image->w = decoded.width; image->h = decoded.height;
-            image->rgba = std::move(decoded.rgba);
+                decoded.byte_size() != need) return;
+            auto image = std::make_shared<Image>(std::move(decoded));
             images[k] = std::move(image);
             reservation.keep = true;
             status[k] = tp::kLoaded;
@@ -1235,13 +1256,13 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
                     it->second.status == DecodeStatus::Loading) continue;
             }
             const size_t previous_bytes = it != w.decoded.end() && it->second.image
-                ? it->second.image->rgba.size() : 0;
+                ? it->second.image->byte_size() : 0;
             Decode entry;
             /* Prepare throwing metadata before touching an existing entry. */
             entry.path = p->entries[ids[k] - 1].path;
             entry.image = std::move(images[k]); entry.status = DecodeStatus::Ready;
             entry.pinned = true; entry.use = ++w.tick;
-            const size_t bytes = entry.image->rgba.size();
+            const size_t bytes = entry.image->byte_size();
             if (it == w.decoded.end()) w.decoded.emplace(ids[k], std::move(entry));
             else it->second = std::move(entry);
             w.used -= previous_bytes;
@@ -1267,8 +1288,8 @@ int duck_texture_pack_acquire_decoded(DuckTexturePack* p, uint64_t id, DuckTextu
         if (it == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
         if (it->second.status != DecodeStatus::Ready) return it->second.status == DecodeStatus::Failed ? HD_TEXTURE_LOOKUP_ERROR : HD_TEXTURE_LOOKUP_NONE;
         auto* lease = new Lease{it->second.image}; it->second.use = ++w.tick;
-        out->lease = lease; out->rgba = lease->image->rgba.data(); out->width = lease->image->w;
-        out->height = lease->image->h; out->stride = out->width * 4; return HD_TEXTURE_LOOKUP_FOUND;
+        out->lease = lease; out->rgba = lease->image->rgba.get(); out->width = lease->image->width;
+        out->height = lease->image->height; out->stride = out->width * 4; return HD_TEXTURE_LOOKUP_FOUND;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
 void duck_texture_pixels_release(DuckTexturePixels* p) { if (p) { delete static_cast<Lease*>(p->lease); *p = {}; } }

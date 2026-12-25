@@ -108,6 +108,9 @@ sealed class AC1Display
             var crt=Read(mods,"@crt-filter");
             string aspect=Get(video,"aspect_ratio");
             var menu=Read(session,"");
+            int mouseSensitivity=Number(menu,"mouse",-1);
+            if (mouseSensitivity>=25 && mouseSensitivity<=200)
+                MouseAimSensitivity=mouseSensitivity/100f;
             int selected=Number(menu,"aspect",-1);
             if (selected>=0) aspect=selected==0?"4:3":selected==2?"21:9":"16:9";
             float previousAspect=Aspect;

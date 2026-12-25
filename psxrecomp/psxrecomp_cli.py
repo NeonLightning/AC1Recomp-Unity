@@ -2281,14 +2281,33 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         progress.error(exe_err, code=EXIT_ERROR)
         return EXIT_ERROR
     progress.phase("overlays", pct=0.93, message="Checking managed overlay tools..." if os.getenv("RECOMPLAUNCHER_DATA") else "Staging overlay toolchain beside the product...")
-    if os.getenv("RECOMPLAUNCHER_DATA"):
+    managed = bool(os.getenv("RECOMPLAUNCHER_DATA"))
+    toolkit = None
+    if managed:
         # The managed SDK stages the pinned runtime tools beside the local games.
-        tc = project_root / "overlay_toolchain"
+        toolkit = project_root / "overlay_toolchain"
         compiler = overlay_compiler(project_root)
-        if compiler and tc.is_dir():
-            (tc / "compiler.txt").write_text(str(compiler) + "\n", encoding="utf-8")
+        if compiler and toolkit.is_dir():
+            try:
+                configured = compiler.relative_to(toolkit)
+            except ValueError:
+                configured = compiler
+            (toolkit / "compiler.txt").write_text(str(configured) + "\n", encoding="utf-8")
     else:
-        stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
+        toolkit = stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
+    if toolkit:
+        runtime_dir = project_root if managed else exe.parent
+        flavor = 0
+        flavor_file = build_dir / f"psxrecomp_overlay_flavor-{target}.txt"
+        try:
+            flavor = int(flavor_file.read_text(encoding="utf-8").strip(), 0)
+        except (OSError, ValueError):
+            try:
+                flavor = int(os.environ.get("PSX_OVERLAY_FLAVOR", "0"), 0)
+            except ValueError:
+                pass
+        prewarm_overlay_cache(project_root, runtime_dir, config, secs, toolkit,
+                              flavor, progress)
 
     prune_raw = (getattr(args, "prune_after", None) or "").strip()
     if prune_raw:
@@ -2303,16 +2322,27 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     return EXIT_OK
 
 
-def overlay_compiler(project_root: Path) -> Optional[Path]:
+def overlay_compiler(project_root: Path, exe_dir: Optional[Path] = None) -> Optional[Path]:
     """The optimising compiler overlay code is built with, or None (tcc tier).
 
     Windows: the portable toolchain's clang (the one the setup wizard
-    installs). Elsewhere: the first of gcc, cc, clang on PATH."""
+    installs). Elsewhere: the AppImage/toolchain clang or local clang-sdk,
+    then the first of gcc, cc, clang on PATH."""
     if sys.platform == "win32":
         bin_dir = resolve_toolchain_bin(project_root)
         if bin_dir and (bin_dir / "clang.exe").is_file():
             return bin_dir / "clang.exe"
         return None
+    bundled = os.environ.get("RETCOMM_TOOLCHAIN_DIR")
+    if bundled:
+        clang = Path(bundled) / "bin" / "clang"
+        if clang.is_file():
+            return clang
+    roots = [project_root] if exe_dir is None else [exe_dir, project_root]
+    for root in roots:
+        clang = root / "overlay_toolchain" / "clang-sdk" / "bin" / "clang"
+        if clang.is_file():
+            return clang
     for name in ("gcc", "cc", "clang"):
         w = shutil.which(name)
         if w:
@@ -2335,22 +2365,32 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
         import release_stage  # noqa: E402
 
         dl_cache = project_root / ".cache" / "overlay-toolchain"
-        # Runtime DLLs only from the emitter's own directory, never from PATH: Git's
-        # mingw64 on PATH carries the MSVCRT runtime, which is the 0xC0000139 trap.
-        mingw_bin = game_emitter.parent if (game_emitter.parent / "libgcc_s_seh-1.dll").is_file() else None
-        tk = Path(release_stage.stage_toolchain(
-            str(exe_dir), str(game_emitter.parent), str(tools_dir), str(inc_dir), str(dl_cache),
-            mingw_bin=str(mingw_bin) if mingw_bin else None, log=progress.log))
+        bundled = project_root / "overlay_toolchain"
+        if (bundled / "compile_overlays.py").is_file() and (bundled / "tcc").is_dir():
+            tk = exe_dir / "overlay_toolchain"
+            if bundled.resolve() != tk.resolve():
+                shutil.copytree(bundled, tk, symlinks=True, dirs_exist_ok=True)
+        else:
+            # Runtime DLLs only from the emitter's own directory, never from PATH: Git's
+            # mingw64 on PATH carries the MSVCRT runtime, which is the 0xC0000139 trap.
+            mingw_bin = game_emitter.parent if (game_emitter.parent / "libgcc_s_seh-1.dll").is_file() else None
+            tk = Path(release_stage.stage_toolchain(
+                str(exe_dir), str(game_emitter.parent), str(tools_dir), str(inc_dir), str(dl_cache),
+                mingw_bin=str(mingw_bin) if mingw_bin else None, log=progress.log))
         # The stale-recompiler check compares the emitter's codegen hash with the runtime's tag.
         for cand in (exe_dir / "psxrecomp_codegen_include" / "overlay_codegen_hash.h",
                      inc_dir / "overlay_codegen_hash.h"):
             if cand.is_file():
                 shutil.copy2(cand, tk / "include" / "overlay_codegen_hash.h")
                 break
-        compiler = overlay_compiler(project_root)
+        compiler = overlay_compiler(project_root, exe_dir)
         if compiler:
-            (tk / "compiler.txt").write_text(str(compiler) + "\n", encoding="utf-8")
-            progress.log(f"overlay toolchain staged at {tk}; shard compiler: {compiler}")
+            try:
+                configured = compiler.relative_to(tk)
+            except ValueError:
+                configured = compiler
+            (tk / "compiler.txt").write_text(str(configured) + "\n", encoding="utf-8")
+            progress.log(f"overlay toolchain staged at {tk}; shard compiler: {configured}")
         else:
             progress.log(f"overlay toolchain staged at {tk}; no optimising compiler found (tcc tier)")
         return tk
@@ -2359,6 +2399,104 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
         return None
 
 
+def _overlay_configured_path(raw: str, project_root: Path, fallback: Path) -> Path:
+    if not raw:
+        return fallback
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else project_root / path
+
+
+def prewarm_overlay_cache(project_root: Path, exe_dir: Path, config: Path,
+                          sections: dict[str, dict[str, Any]], toolkit: Path,
+                          flavor: int, progress: ProgressReporter) -> bool:
+    """Compile known captures during setup, with two workers and the runtime's
+    exact cache/capture paths, CPS contract and codegen flavor. A new capture
+    store has nothing to prewarm; live compilation remains its fallback."""
+    try:
+        game = sections.get("game") or {}
+        game_id = str(game.get("id") or "UNKNOWN")
+        captures = _overlay_configured_path(
+            os.environ.get("PSX_OVERLAY_CAPTURES", ""), project_root,
+            _overlay_configured_path(
+                os.environ.get("PSX_OVERLAY_CAPTURE_ROOT", ""), project_root,
+                exe_dir).joinpath(game_id, "overlay_captures.json")
+            if os.environ.get("PSX_OVERLAY_CAPTURE_ROOT")
+            else exe_dir / "overlay_captures.json")
+        cache = _overlay_configured_path(
+            os.environ.get("PSX_OVERLAY_CACHE_DIR", ""), project_root,
+            exe_dir / "cache")
+        if not captures.is_file():
+            progress.log(f"No captured overlays to prewarm for {game_id}; live fallback remains available")
+            return True
+        entries = json.loads(captures.read_text(encoding="utf-8"))
+        if not entries:
+            progress.log(f"No captured overlays to prewarm for {game_id}; live fallback remains available")
+            return True
+
+        compiler = None
+        compiler_file = toolkit / "compiler.txt"
+        if compiler_file.is_file():
+            compiler = Path(compiler_file.read_text(encoding="utf-8").strip())
+            if not compiler.is_absolute():
+                compiler = toolkit / compiler
+        if compiler is None or not compiler.is_file():
+            compiler = overlay_compiler(project_root, exe_dir)
+        backend = os.environ.get("PSX_OVERLAY_BACKEND", "").strip().lower()
+        use_tcc = compiler is None or backend in ("tcc", "auto-no-gcc")
+
+        suffix = ".exe" if sys.platform == "win32" else ""
+        python = toolkit / ("python/python.exe" if sys.platform == "win32"
+                            else "python/bin/python3")
+        script = toolkit / "compile_overlays.py"
+        recompiler = toolkit / ("psxrecomp-game" + suffix)
+        include = toolkit / "include"
+        cache.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            str(python), str(script),
+            "--captures", str(captures),
+            "--game-toml", str(config),
+            "--recompiler", str(recompiler),
+            "--runtime-include", str(include),
+            "--project-root", str(toolkit),
+            "--out-dir", str(cache),
+            "--jobs", "2",
+            "--flavor", str(flavor),
+            "--compiler", "tcc" if use_tcc else "gcc",
+        ]
+        if use_tcc:
+            cmd += ["--tcc", str(toolkit / "tcc" / ("tcc" + suffix))]
+        else:
+            cmd += ["--gcc", str(compiler)]
+
+        recompiler_section = sections.get("recompiler") or {}
+        prepare = sections.get("prepare_disc") or {}
+        out_dir = project_root / str(recompiler_section.get("out_dir") or "generated")
+        boot = str(prepare.get("boot_exe") or "")
+        markers = [out_dir / f"{boot}_dispatch.c"] if boot else list(out_dir.glob("*_dispatch.c"))
+        if any(generated_game_is_cps(marker) for marker in markers):
+            cmd.append("--cps")
+
+        progress.phase("overlay_prewarm", pct=0.95,
+                       message=f"Precompiling captured overlays for {game_id} (2 workers)...")
+        env = os.environ.copy()
+        env["PSX_OVERLAY_CACHE_DIR"] = str(cache)
+        env["PSX_OVERLAY_CAPTURES"] = str(captures)
+        env["PSX_OVERLAY_FLAVOR"] = str(flavor)
+        env.pop("PSX_OVERLAY_LIVE_AUTOCOMPILE", None)
+        proc = subprocess.Popen(cmd, cwd=str(project_root), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+        for line in proc.stdout:
+            progress.log(line.rstrip())
+        rc = proc.wait()
+        if rc:
+            progress.log(f"WARNING: overlay prewarm failed (exit {rc}); new captures will use the live fallback")
+            return False
+        progress.log(f"Overlay prewarm complete for {game_id}: {cache}")
+        return True
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        progress.log(f"WARNING: overlay prewarm could not start: {exc}; live fallback remains available")
+        return False
 
 
 def cmd_pgo_train(args: argparse.Namespace, progress: ProgressReporter) -> int:

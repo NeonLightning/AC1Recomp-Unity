@@ -10,6 +10,33 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 - [RetroAchievements](#retroachievements)
 - [Bezel images](../UI_ASSETS.md#bezel-artwork)
 
+## Measure Unity frame pacing
+
+Run `python3 scripts/check_cache_fps.py --all-windows --unity path/to/unity-game.log` with the adjacent `unity-player.log`. Use `--blend` in place of `--unity` to also require active frame interpolation. Enable `PSX_RUNTIME_PERF_DIAG=1` and `PSX_FPS_TELEMETRY=1` and leave the debug server off. Without `--all-windows`, only game samples overlapping compilation count toward the game FPS floor.
+
+Report game and Unity half-second lows separately. Compare update gaps on a physical display. The maximum gap in the Unity overlay is a rolling statistic, so repeated identical maxima can describe a single stall. For visual comparisons, run `python3 scripts/test_frame_history.py` and inspect moving edges and flashes on both renderers. Use separate runs for video capture and timing.
+
+## Preserve brightness in upscaled texture pages
+
+For a pack generated from your own dumps, install Pillow and NumPy and run the following after upscaling and sharpening. Choose a new output directory. Use one `--keep filename.png` per custom font or deliberately edited mask.
+
+```sh
+python3 scripts/match_hd_tones.py dump/textures replacement/textures corrected-pages
+python3 scripts/test_match_hd_tones.py
+```
+
+The tool reads matching `texpage-*.png` files with a uniform integer scale. It corrects the average RGB of each source footprint using a smoothly interpolated adjustment and preserves black semitransparent shadows. It checks alpha against nearest-neighbor enlargement and clears hidden RGB in transparent pixels. Custom pages passed with `--keep` are copied unchanged. Review the output before installing it under `replacement/textures`. Preserve unrelated files in your pack. No runtime filter is required. Skip this step for packs with intentionally different lighting.
+
+For an optional brighter armor preview, repeat `--lift-armor filename.png` for identified armor pages. This lifts opaque dark paint above the original brightness, including any other parts sharing those textures. Black, highlights at full intensity, transparent pixels and semitransparent shadows retain their values. Avoid applying it to whole packs.
+
+## Combat HUD and texture regression checks
+
+Run `python3 scripts/test_ac_world_hud.py` and `python3 scripts/test_unity_state_compat.py` after changes to GPU submission. Review the generated execution manifests for every prepared title. The shared machine contract must match before adding a destination in `unity/prepare.py`. With the directional radar fix the execution IDs are `53e540a1` with native calls and `20e1e9b5` with the alternate call configuration. They accept the earlier HUD test profiles `0853d203` and `d0cb6da5`. Existing offline v11 slots migrate in memory. Raw memory cards are unchanged.
+
+Edit the common HD minification shader in `unity/Bridge/world-mip.inc`. Run `python3 unity/shader.py` followed by `python3 unity/index.py` before staging. Compare 4:3 and 16:9 combat on each disc, with Vulkan and OpenGL. Check AP, energy, radar contacts and weapons against the sides, and check moving lock text and compass position separately. Inspect title and menu text before loading a save. Check Project Phantasma’s directional radar glyphs in A.C. Test. A passing boot or an unchanged execution manifest alone cannot verify combat.
+
+Test both AC1 revisions with the same game binary in a disposable installation. Record its SHA-256 before switching discs and verify it again after the second run. In the game log, check the detected disc serial and active texture folder together. Expect `SCUS-94182` with `armored-core-1.0` and `SLUS-01323` with `armored-core-1.1`. The shared game configuration ID alone cannot identify the mounted disc.
+
 ## RecompLauncher
 
 RecompLauncher and the standalone launcher are supported. The Unity preview shares the original AC1Recomp listing and release feed. Use the Unity repository’s [release packages](https://github.com/NeonLightning/AC1Recomp-Unity/releases) for this version.
@@ -18,7 +45,34 @@ Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Mas
 
 RecompLauncher installs the bundled mods during setup. The **Bundled mods** settings pass optional launch arguments. The runtime applies them through its package manager. Use **Open Mods Folder** for local packages under `mods/packages`. The native RecompLauncher Mods tab requires a compatible Thunderstore or GameBanana listing.
 
-RecompLauncher sets `RECOMPLAUNCHER_DATA` to the installation’s `recompdata` folder. The three games share `settings.toml`, `saves/` (memory cards and save states) and `mods/`. Look in `logs/setup.log` for build details. Disc copies and generated code live in `games/<title>/`. Build intermediates go in `cache/build/`. Back up `saves/` separately. Save states can require the same runtime profile that created them.
+RecompLauncher sets `RECOMPLAUNCHER_DATA` to the installation’s `recompdata` folder. The three games share `settings.toml`, `saves/` (memory cards and save states) and `mods/`. Look in `logs/setup.log` for build details. Disc copies and generated code live in `games/<title>/`. Build intermediates go in `cache/build/`; AppImage setup keeps its unpacked toolchain cache in `cache/ACRecomp/`. Back up `saves/` separately. Existing supported savestates remain backward compatible; narrowly scoped header migration runs on a memory copy and normal BIOS, title and resume-PC checks still apply. Memory cards retain the standard raw PlayStation format and are not rewritten during migration.
+
+The AppImage embeds `recomplauncher.json` at its root and runs from `AppRun`. RecompLauncher unpacks it into a plain game folder (`APPIMAGE` is unset). `start.program` and `prepare.program` name the AppImage entry first; the launcher rebinds it to the installed `AppRun`. The Windows ZIP and Linux tarball name `ArmoredCoreLauncher.exe` and `ArmoredCoreLauncher` after it.
+
+The Linux overlay compiler bundles musl 1.2.5 headers for TinyCC only. It does not
+replace the game's glibc runtime or require a system musl installation. The shipped
+launcher, games and build tools use the normal glibc loader; a `ld-musl` or
+"musl missing" error therefore indicates a damaged or incorrectly staged custom
+toolchain, not a dependency users should install. The bundled TinyCC also marks
+overlay stacks non-executable for hardened glibc loaders. Rebuild the package
+from the Jammy packaging path and keep `overlay_toolchain/tcc/libc-include`
+intact.
+
+The AppImage keeps its mounted files read-only, as the AppImage format requires.
+Generated overlay caches and capture history belong to the current user under
+`${XDG_CACHE_HOME:-~/.cache}/ACRecomp/overlays/`; RecompLauncher uses its own
+`cache/ACRecomp/overlays/`. These directories persist across AppImage project
+versions and contain no discs, saves or settings. Each title has a separate
+cache, namespaced by compiler, architecture, codegen/config hashes and runtime
+flavor. Toggling PGXP in-game does not invalidate it; separate PGXP and non-PGXP
+binaries use their existing `_f2` and `_f0` namespaces. Generate & rebuild
+precompiles the title's existing capture store with two workers. Game startup
+also queues all known captures, and live compilation of newly discovered
+overlays is limited to two workers. A non-blocking in-game panel reports when
+an overlay batch is building, ready or failed.
+The capture store records actual game code bytes and execution metadata. Treat
+it as copyrighted game-derived data: keep it local and do not include it in
+public bug reports or shared packages.
 
 Without that environment variable the usual launcher opens. Standalone saves are left in place. To test a Linux archive manually, run these commands from the extracted folder with a fresh data directory.
 
@@ -49,7 +103,7 @@ RecompLauncher writes the shared `settings.toml`. The following values apply to 
 | `controller.mouse_right_action` | Integer, default 5 (change weapon) |
 | `controller.mouse_middle_action` | Integer, default 13 (Target Assist) |
 
-Mouse action IDs are 0 Disabled, 1 Move forward, 2 Move backward, 3 Turn left, 4 Turn right, 5 Change weapon, 6 Boost, 7 Fire, 8 Energy blade, 9 Strafe left, 10 Look up, 11 Strafe right, 12 Look down and 13 Target Assist. Target Assist must be enabled separately. Mouse mode is optional and the pointer is available outside single-player combat.
+Mouse action IDs are 0 Disabled, 1 Move forward, 2 Move backward, 3 Turn left, 4 Turn right, 5 Change weapon, 6 Boost, 7 Fire, 8 Energy blade, 9 Strafe left, 10 Look up, 11 Strafe right, 12 Look down and 13 Target Assist. Target Assist must be enabled separately. Mouse mode is optional and the pointer is available outside single-player combat. With `controller.mouse_aim` enabled, the in-game **Input** menu also shows **Mouse aim sensitivity (%)** in steps of 5. Accepted changes save to `[controller] mouse_aim_sensitivity` in `settings.toml`.
 
 For [original movies](../README.md#original-movie-scaling), Unity receives the decoded image, dimensions and selected filter together on Vulkan and OpenGL. In the enabled `image-filtering` feature in `mods/state.toml`, set `smoothing = "smooth"` and choose `fmv_filtering` from `nearest`, `bilinear`, `sharp` or `bicubic`. The in-game Movies menu overrides the mode for the session. The Unity player log reports the decoded dimensions and filter number (0–3 in that order). Verify the active backend in `logs/unity-game.log` and look for `AC1 Unity FMV` in `logs/unity-player.log`.
 
@@ -94,6 +148,15 @@ Build and launch the optimized Linux version from the project root.
 ```
 
 The launcher and all three games build and run in `build/linux/`.
+
+Local Linux builds and profile staging generate `overlay_toolchain/clang-sdk` from
+the SHA-256 verified RetComM 1.0.14 archive in `.cache/appimage-tools/`.
+The first download is about 795 MiB. Subsequent staging works offline.
+To refresh only the C overlay compiler, run
+`python3 scripts/linux_overlay_sdk.py build/linux/overlay_toolchain`.
+It checks a shared-library build before replacing the SDK and records the
+relative path `clang-sdk/bin/clang` in `compiler.txt`. The full setup SDK
+still includes C++ and the tools needed to build games.
 For Windows, cross-compile with `./scripts/build.sh windows` and run `scripts/launch.bat`
 on Windows or `./scripts/Launcher-Wine.sh` on Linux. Both use `build/windows/`.
 Running `./scripts/build.sh` with no argument builds both platforms.
@@ -268,6 +331,13 @@ scripts/test_appimage_offline.sh dist/AC1Recomp-$(cat VERSION)-x86_64.AppImage "
 scripts/test_appimage_offline.sh dist/armored-core-recomp-$(cat VERSION)-linux-x64.tar.gz "/path/to/Armored Core.chd"
 ```
 
+To test a full offline build on the Ubuntu 22.04 baseline, use the same runtime image and a fresh private output directory per package. The container has networking disabled. Only the package, selected disc files and new output directory are mounted. The test checks the bundled compiler, linker output, Ninja, OpenGL sysroot, Vulkan build flags and shared libraries. Keep the output private because it contains disc data and generated game code. Test first boot separately with an available GPU.
+
+```sh
+scripts/test_cleanroom_build.sh dist/AC1Recomp-$(cat VERSION)-x86_64.AppImage "/path/to/Armored Core.cue" "$HOME/.cache/ac1-appimage-test"
+scripts/test_cleanroom_build.sh dist/armored-core-recomp-$(cat VERSION)-linux-x64.tar.gz "/path/to/Armored Core.cue" "$HOME/.cache/ac1-tar-test"
+```
+
 Standalone game data lives below
 `${XDG_CONFIG_HOME:-~/.config}/ACRecomp/project-<version>-<build-id>/source`:
 
@@ -287,6 +357,8 @@ OpenBIOS image and license are included; a retail PS1 BIOS dump is not included.
 ## Launcher Configuration
 
 Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls** and **System** manage playback, input and saves. See the [player guide](../README.md#configuring-mods) for graphics options and the [in-game menu](../README.md#in-game-overlay) for changes during play.
+
+In each title's launcher, **System → Invalidate Build Cache** deletes generated game C and compiled overlay caches, then starts **Generate & rebuild** when the disc and build tools are ready. The main launcher's **System** tab offers the same action for the selected title and opens that title's setup. This applies to Armored Core, Project Phantasma and Master of Arena. Disc images, saves, settings and the portable compiler are preserved.
 
 **Vulkan** is recommended. Unity presents bezel artwork with both Vulkan and OpenGL. See the [artwork guide](../UI_ASSETS.md#bezel-artwork) for supported image formats and presets.
 

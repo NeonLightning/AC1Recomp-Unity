@@ -6,6 +6,8 @@
         vec2 coord=(vec2(p-pc.region.xy)+fract(uv))/vec2(pc.region.zw);
         vec4 hd=textureLod(replacement,coord,0);
         rgb=hd.rgb;
+        if (pc.u_lod_taps>0 && hd.a==1.0)
+            rgb=worldMip(replacement,coord,dx,dy,vec4(pc.region),v_limits,rgb);
         stp=0;
         if(pc.mode==5) {
             if(hd.a<0.5) discard;
@@ -22,6 +24,6 @@
             stp=hd.a<1.0 ? 1 : 0;
         } else {
             stp=hd.a<242.5/255.0 ? 1 : 0;
-            if (all(equal(hd,vec4(0))) || (stp==0 && all(equal(rgb,vec3(0))))) discard;
+            if (all(equal(hd,vec4(0))) || (stp==0 && all(equal(hd.rgb,vec3(0))))) discard;
         }
     } else

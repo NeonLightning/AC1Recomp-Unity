@@ -20,7 +20,8 @@ public sealed class AC1Player : MonoBehaviour
     Texture2D screen, previous;
     int movieFilter=-1;
     bool blendReady, blendLogged, mouseCaptured;
-    double lastFrameTime, frameInterval;
+    float mouseRemainderX, mouseRemainderY;
+    double lastFrameTime, frameInterval, firstDraw;
     bool BlendFrames => display.Interpolate && !menu.Visible && (geometry==null || !geometry.Visible);
 
     Material present;
@@ -36,6 +37,7 @@ public sealed class AC1Player : MonoBehaviour
     System.Func<System.IntPtr,int,bool> receive;
     bool hasFrame;
     GUIStyle loading;
+    Font hudFont;
     int lastWidth,lastHeight;
     FullScreenMode lastMode;
 
@@ -52,11 +54,11 @@ public sealed class AC1Player : MonoBehaviour
     {
         screen = new Texture2D(AC1Session.Width, AC1Session.Height, TextureFormat.BGRA32, false);
         upload = (pixels,bytes) => {
-            SetFrameFormat();
+            BeginUpload();
             screen.LoadRawTextureData(pixels,bytes);
         };
         fallback = pixels => {
-            SetFrameFormat();
+            BeginUpload();
             screen.LoadRawTextureData(pixels);
         };
         screen.wrapMode = TextureWrapMode.Clamp;
@@ -78,6 +80,29 @@ public sealed class AC1Player : MonoBehaviour
             receive=geometry.Receive;
         }
         session = new AC1Session(path);
+    }
+
+    void BeginUpload()
+    {
+        SetFrameFormat();
+        double interval=session.FrameArrival-lastFrameTime;
+        blendReady=BlendFrames && lastFrameTime>0 && interval>=.006 && interval<=.05;
+        if (!blendReady) return;
+
+        // Upload into the older texture. Both stay CPU-writable, and the
+        // just-displayed texture is already the correct history on the GPU.
+        var next=previous;
+        if (!next) {
+            next=new Texture2D(screen.width,screen.height,TextureFormat.BGRA32,false);
+            next.wrapMode=TextureWrapMode.Clamp;
+            next.filterMode=screen.filterMode;
+        }
+        previous=screen;
+        screen=next;
+        present.SetTexture("_Game",screen);
+        present.SetTexture("_Previous",previous);
+        frameInterval=interval;
+        firstDraw=0;
     }
 
     void SetFrameFormat()
@@ -132,7 +157,7 @@ public sealed class AC1Player : MonoBehaviour
         display.Refresh();
         screen.filterMode=Sampling;
         if (previous) previous.filterMode=screen.filterMode;
-        if (!BlendFrames) blendReady=false;
+        if (!BlendFrames) { blendReady=false; lastFrameTime=0; }
         if (Screen.width!=lastWidth || Screen.height!=lastHeight || Screen.fullScreenMode!=lastMode) {
             lastWidth=Screen.width; lastHeight=Screen.height; lastMode=Screen.fullScreenMode;
             Debug.Log($"AC1 Unity window {lastWidth}x{lastHeight} {lastMode}");
@@ -164,10 +189,19 @@ public sealed class AC1Player : MonoBehaviour
                  !menu.Visible && session.CombatActive;
         int dx=0,dy=0;
         if (aim && mouseCaptured) {
-            dx=Mathf.RoundToInt(Input.GetAxisRaw("Mouse X")*10f*display.MouseAimSensitivity);
-            dy=Mathf.RoundToInt(-Input.GetAxisRaw("Mouse Y")*10f*display.MouseAimSensitivity);
+            float mouseX=Input.GetAxisRaw("Mouse X")*10f*display.MouseAimSensitivity+mouseRemainderX;
+            float mouseY=-Input.GetAxisRaw("Mouse Y")*10f*display.MouseAimSensitivity+mouseRemainderY;
+            dx=Mathf.RoundToInt(mouseX);
+            dy=Mathf.RoundToInt(mouseY);
+            mouseRemainderX=mouseX-dx;
+            mouseRemainderY=mouseY-dy;
+        } else {
+            mouseRemainderX=0f;
+            mouseRemainderY=0f;
         }
         if (aim!=mouseCaptured) {
+            mouseRemainderX=0f;
+            mouseRemainderY=0f;
             mouseCaptured=aim;
             Cursor.lockState=aim?CursorLockMode.Locked:CursorLockMode.None;
             Cursor.visible=!aim;
@@ -175,7 +209,10 @@ public sealed class AC1Player : MonoBehaviour
         session.SetInput(buttons, Mathf.Clamp(x, 0, 959), Mathf.Clamp(y, 0, 539),
             mouse, Application.isFocused ? (int)Mathf.Sign(Input.mouseScrollDelta.y) *
             (Input.mouseScrollDelta.y == 0 ? 0 : 1) : 0, Application.isFocused,aim,dx,dy);
-        if (session.Take(upload,fallback,receive)) {
+        float dt=Time.unscaledDeltaTime;
+        bool fresh=session.Take(upload,fallback,receive,hasFrame && dt>=.013f && dt<=.021f);
+        if (hasFrame) menu.Performance?.Sample(session,fresh);
+        if (fresh) {
             if (logged != session.Transport) { logged = session.Transport; Debug.Log("AC1 frame transport: " + logged); }
             bool mesh=geometry!=null && geometry.Visible;
             if (mesh && movieFilter>=0) SetFrameFormat();
@@ -185,22 +222,8 @@ public sealed class AC1Player : MonoBehaviour
                 Debug.Log("AC1 first frame");
             }
             if (!mesh) {
-                double now=Time.realtimeSinceStartupAsDouble;
-                double interval=now-lastFrameTime;
-                if (BlendFrames && lastFrameTime>0 && interval>=.006 && interval<=.05) {
-                    if (!previous) {
-                        previous=new Texture2D(screen.width,screen.height,TextureFormat.BGRA32,false);
-                        previous.wrapMode=TextureWrapMode.Clamp;
-                        previous.filterMode=screen.filterMode;
-                        previous.Apply(false,true);
-                        present.SetTexture("_Previous",previous);
-                    }
-                    Graphics.CopyTexture(screen,previous);
-                    frameInterval=interval;
-                    blendReady=true;
-                } else blendReady=false;
                 screen.Apply(false,false);
-                lastFrameTime=now;
+                lastFrameTime=BlendFrames ? session.FrameArrival : 0;
             } else { blendReady=false; lastFrameTime=0; }
         }
     }
@@ -223,6 +246,8 @@ public sealed class AC1Player : MonoBehaviour
     {
         if (!focused) {
             if (session!=null) session.SetInput(0,0,0,0,0,false);
+            mouseRemainderX=0f;
+            mouseRemainderY=0f;
             mouseCaptured=false;
             Cursor.lockState=CursorLockMode.None;
             Cursor.visible=true;
@@ -236,8 +261,18 @@ public sealed class AC1Player : MonoBehaviour
         present.SetTexture("_Bezel", display.Bezel ? display.Bezel : Texture2D.blackTexture);
         present.SetVector("_Fit", display.Inset * new Vector4(Mathf.Max(1, aspect), Mathf.Max(1, 1/aspect), 0, 0));
         present.SetFloat("_Filter", filter ? 1 : 0);
-        float blend=blendReady && BlendFrames
-            ? Mathf.Clamp01((float)((Time.realtimeSinceStartupAsDouble-lastFrameTime)/frameInterval)) : 1f;
+        float blend=1f;
+        if (blendReady && BlendFrames) {
+            // Reduce history for queued frames. Fade the remaining weight
+            // from first draw so a late pickup cannot restart a full blend.
+            double now=AC1Session.Clock;
+            if (firstDraw==0) firstDraw=now;
+            double queued=firstDraw-lastFrameTime;
+            double weight=System.Math.Min(.5, (1.0/120)/frameInterval);
+            float history=(float)weight * Mathf.Clamp01(1f-(float)(queued*30));
+            blend=1f-history*Mathf.Clamp01(1f-(float)((now-firstDraw)/frameInterval));
+            menu.Performance?.SampleBlend((1f-blend)*frameInterval*1000);
+        }
         present.SetFloat("_Blend",blend);
         if (blend<1f && !blendLogged) {
             blendLogged=true;
@@ -257,6 +292,9 @@ public sealed class AC1Player : MonoBehaviour
 
     void OnGUI()
     {
+        // Use embedded glyphs even when the OS has no LegacyRuntime font.
+        if (!hudFont) hudFont=Resources.Load<Font>("LatoLatin-Regular");
+        if (hudFont && GUI.skin.label.font!=hudFont) GUI.skin.label.font=hudFont;
         if (!hasFrame && session.Error==null) {
             if (loading==null) loading=new GUIStyle(GUI.skin.label) {
                 alignment=TextAnchor.MiddleCenter, fontSize=18, fontStyle=FontStyle.Bold
@@ -270,6 +308,7 @@ public sealed class AC1Player : MonoBehaviour
             GUI.color=Color.white;
         }
         if (hasFrame) menu?.DrawCounter();
+        menu?.DrawCacheStatus();
         menu?.Draw();
         if (session.Error != null) GUI.Label(new Rect(16,16,700,60), session.Error);
     }

@@ -16,10 +16,11 @@ def patch(source,src,windows=False):
         # Omit the passive write ring and fingerprint during offline
         # play without a debugger, tracing ranges, or a recorder.
         change('static void history_record_live_write(', '''static int unity_quiet_writes;
-void ac1_unity_history_mode(int turbo) {
+int ac1_unity_history_mode(int offline) {
     if (s_debug_write_interest_dirty) debug_server_write_interest_rebuild();
-    unity_quiet_writes = turbo && s_listen == SOCK_INVALID && !getenv("PSX_WTRACE_BOOT_RANGES") &&
+    unity_quiet_writes = offline && s_listen == SOCK_INVALID && !getenv("PSX_WTRACE_BOOT_RANGES") &&
                          s_rec_frame < 0;
+    return unity_quiet_writes;
 }
 static void history_record_live_write(''')
         change('    fp_record_write(phys, new_val, g_debug_last_store_pc);',
@@ -41,12 +42,19 @@ static void history_record_live_write(''')
     if (inputs.disc_independent)
         fprintf(stdout,"AC1Unity: offline mods independent of disc content\\n");""")
     if src.name == 'main.cpp':
-        change('#include "fast_forward.h"', '#include "fast_forward.h"\nextern "C" void ac1_unity_history_mode(int);')
-        change('    if (g_turbo_wait_sites)\n        psx_idle_turbo_wait', '''    static const bool full_history = std::getenv("AC1_FULL_TRACE") != nullptr;
-    ac1_unity_history_mode(!sio1_link_active && !full_history &&
+        change('#include "fast_forward.h"', '''#include "fast_forward.h"
+extern "C" int ac1_unity_history_mode(int);
+extern "C" { int ac1_mission_wait = 0; }''')
+        change('    if (g_turbo_wait_sites)\n        psx_idle_turbo_wait(manual_turbo_requested &&', '''    static const bool full_history = std::getenv("AC1_FULL_TRACE") != nullptr;
+    const bool quiet = ac1_unity_history_mode(!sio1_link_active && !full_history &&
         !psx_netplay_active() && !psx_selfcheck_resim_active());
+    ac1_mission_wait = quiet && g_turbo_wait_sites && !manual_turbo_requested;
     if (g_turbo_wait_sites)
-        psx_idle_turbo_wait''')
+        // Reuse AC1's audited read-only movie queue poll at normal speed.
+        // The detector advances whole iterations before the device deadline.
+        // Leave the wall pacer, disc timing and audio sink at normal speed.
+        psx_idle_turbo_wait((manual_turbo_requested ||
+                            (quiet && gpu_display_is_depth24() && mdec_recently_active(8))) &&''')
         # Keep the native Select+L3 shortcut. Also respect the hub's Menu binding.
         change('static int runtime_menu_chord_down(void) {', '''static int runtime_menu_chord_down(void) {
     static const int binding = []() {
@@ -135,8 +143,27 @@ static void history_record_live_write(''')
         # nor the shared machine contract changes. Only admit reviewed pairs.
         assert header.count('execution != 0xbb2d7effu') == 1
         assert header.count('h[8] == 0xb5399905u') == 1
-        header=header.replace('execution != 0xbb2d7effu','(execution != 0xbb2d7effu && execution != 0x03007f1du && execution != 0x593bacc2u)')
-        header=header.replace('h[8] == 0xb5399905u','(h[8] == 0xb5399905u || ((execution == 0x03007f1du || execution == 0x593bacc2u) && h[8] == 0xbb2d7effu) || (execution == 0x593bacc2u && h[8] == 0x03007f1du))')
+        # Newest last. The mission poll adds a dispatch site in interrupts.c
+        # (4c697d72), with the same machine contract and offline slot layout.
+        # The local audio build changes only SPU timing internals (1bb0b69c).
+        # Project Phantasma and Master of Arena use the same runtime changes
+        # with their existing native call profile (21b8b3ec).
+        profiles=('0xbb2d7effu','0x03007f1du','0x593bacc2u','0x4c697d72u','0x1bb0b69cu','0x21b8b3ecu')
+        # GPU submission changed for edge HUD anchors and world texture tags.
+        # The shared machine contract and slot layout are identical. These
+        # are sibling destinations, not predecessors of each other.
+        prior=profiles
+        profiles+=('0x0853d203u','0xd0cb6da5u')
+        # Directional radar glyphs change GPU submission only.
+        contact_prior=profiles
+        profiles+=('0x53e540a1u','0x20e1e9b5u')
+        destinations=' && '.join('execution != '+p for p in profiles)
+        pairs=['h[8] == 0xb5399905u']
+        for i,current in enumerate(profiles[1:],1):
+            older=' || '.join('h[8] == '+p for p in (prior if i < len(contact_prior) else contact_prior)[:i])
+            pairs.append(f'(execution == {current} && ({older}))')
+        header=header.replace('execution != 0xbb2d7effu','('+destinations+')')
+        header=header.replace('h[8] == 0xb5399905u','('+' || '.join(pairs)+')')
         (out/'unity_compat.h').write_text(header)
         change('#include "ac_state_compat.h"','#include "unity_compat.h"')
     if src.name=='main.cpp':
@@ -176,12 +203,19 @@ extern "C" int ac_unity_movie_filter() { return g_video_aa ? g_video_fmv_filter 
     if src.name=='gpu_vk_renderer.c':
         change('static int        s_scale = 1;', '''static int s_scale=1, unity_ceiling, unity_forced;
 static double unity_wait_ms;
+static unsigned unity_wait_peak_us;
+unsigned ac1_take_fence_peak_us(void) {
+    return __atomic_exchange_n(&unity_wait_peak_us,0,__ATOMIC_RELAXED);
+}
 static void unity_scale_frame(void);''')
         change('            s_scale = scale;', '''            s_scale=unity_ceiling=scale;
             unity_forced=getenv("PSX_DYNRES_FORCE")?atoi(getenv("PSX_DYNRES_FORCE")):0;''')
         change('    uint32_t fr = s_frame_idx % VK_FRAMES;', '''    uint64_t started=SDL_GetPerformanceCounter();
     uint32_t fr = s_frame_idx % VK_FRAMES;''')
         change('    uint32_t img_idx = 0;', '''    unity_wait_ms=(SDL_GetPerformanceCounter()-started)*1000.0/SDL_GetPerformanceFrequency();
+    const unsigned us=(unsigned)(unity_wait_ms*1000.0);
+    if (us>__atomic_load_n(&unity_wait_peak_us,__ATOMIC_RELAXED))
+        __atomic_store_n(&unity_wait_peak_us,us,__ATOMIC_RELAXED);
     uint32_t img_idx = 0;''')
         pos=code.index('    VkImage sc;',code.index('const int generated = vk_geometry_source'))
         code=code[:pos]+'    if (!generated && !force_4_3) unity_scale_frame();\n'+code[pos:]
@@ -207,7 +241,13 @@ static void unity_scale_frame(void);''')
     tp.mode=hd_mode; memcpy(tp.region,hd_rect,sizeof hd_rect);''')
         change('    int isolate = (semi >= 0);','''    if (hd_batch || gpu_hd_textures_replacements_enabled())
         hd_select(texpage,clut_x,clut_y,lim,semi);
+    if (hd_batch) {
+        lod = hd[hd_batch].levels>1 && hd_mode!=5 && !twx && !twy &&
+              lim==lim_buf && gpu_ac_world_packet();
+    }
     int isolate = (semi >= 0);''')
+        change('const int lod = lim ? 0 : s_lod_taps;', 'int lod = lim ? 0 : s_lod_taps;')
+        change('tp.filter = s_tb_filter;', 'tp.filter = hd_batch ? 0 : s_tb_filter;')
     if src.name=='main.cpp':
         change('    session_host_look();','''    session_host_look();
     if (std::getenv("AC1_UNITY_HQ")) g_audio_spu_hq=true;
@@ -223,7 +263,7 @@ static void unity_scale_frame(void);''')
     }''')
         change('        cdrom_set_game_speed(divisor);','''        cdrom_set_game_speed(divisor);
         ac_unity_disc_speed=divisor;''')
-        change('extern "C" void ac1_unity_history_mode(int);','''extern "C" void ac1_unity_history_mode(int);
+        change('extern "C" int ac1_unity_history_mode(int);','''extern "C" int ac1_unity_history_mode(int);
 extern "C" { int ac_unity_disc_speed=1; }''')
     if src.name=='savestate.c':
         change('    if (legacy && ok)', '''    if (ok) {
@@ -293,6 +333,22 @@ extern "C" { int ac_unity_disc_speed=1; }''')
         change('), 0.85f, 4.0f);', '), 0.90f, 4.0f);')
     
     if src.name=='main.cpp':
+        # Snapshot the callback's counters under the same device lock as rab_push.
+        change('        rab_get_stats(&s_drc, &st);', '''        psx_sdl_audio_lock(sdl_audio_device);
+        rab_get_stats(&s_drc, &st);
+        psx_sdl_audio_unlock(sdl_audio_device);''')
+        change('    rab_get_stats(&s_drc, &st);\n    *fill_ms = st.last_fill_ms;',
+               '''    psx_sdl_audio_lock(sdl_audio_device);
+    rab_get_stats(&s_drc, &st);
+    *fill_ms = rab_fill_ms(&s_drc);
+    psx_sdl_audio_unlock(sdl_audio_device);''')
+        change('static void runtime_perf_diag_tick() {',
+               (project/'Bridge/performance.inc').read_text()+'\nstatic void runtime_perf_diag_tick() {')
+        change('    runtime_perf_diag_tick();', '''    runtime_perf_diag_tick();
+    unity_cache_status_sample();
+    if (g_runtime_perf.enabled && fps_telemetry_enabled())
+        unity_perf_sample();''')
+        change('                char osd[96];','                char osd[384];')
         change('static void fps_telemetry_toggle(void) {','''static void unity_counter(const char* text) {
     const char* dir=std::getenv("AC1_UI_DIR");
     if (!dir) { host_osd_set_status(text); return; }
@@ -314,6 +370,8 @@ static void fps_telemetry_toggle(void) {''')
                 const int h=screen.height ? screen.height : 240;
                 const size_t used=std::strlen(osd);
                 std::snprintf(osd+used,sizeof(osd)-used,"  |  %dx%d (%dx)",w*scale,h*scale,scale);
+                if (g_runtime_perf.enabled && std::getenv("AC1_UI_DIR"))
+                    unity_perf_report(osd,sizeof(osd));
                 unity_counter(osd);''')
     if src.name=='psx_cycles.c':
         # Compiled and overlay interrupt checks can report the same poll twice
@@ -332,7 +390,26 @@ static void fps_telemetry_toggle(void) {''')
             nonlocal wait
             assert wait.count(a)==1
             wait=wait.replace(a,b)
-        wait_change('    if (vsync) {\n        if (sp', """    const int bios_card = pc == 0xBFC07694u;
+        # Run only the validated SCUS-94182 timer poll at normal speed.
+        # Keep the generic idle detector and all turbo pacing disabled.
+        wait_change('    if (vsync) {\n        if (sp', """    if (pc == TITLE_WAIT_PC) {
+        extern int ac1_mission_wait;
+        if (!ac1_mission_wait || g_idle_skip_enabled || g_idle_note_suppress ||
+            g_psx_guest_time_frozen || g_psx_savestate_pending || g_psx_call_bail ||
+            g_precise_mode || g_ls_mode || g_ls_replay_active || psx_in_device_service ||
+            s_psx_gcs_live != 1 || psx_selfcheck_resim_active()) return;
+        const uint32_t skip = title_wait_skip(cpu, psx_cycle_count, g_guest_store_count,
+            g_mmio_access_count, psx_cycle_count - s_devices_synced_cycle);
+        if (skip) {
+            ++g_idle_skip_count;
+            g_idle_skip_cycles += skip;
+            g_idle_skip_last_pc = pc;
+            g_idle_skip_last_quantum = title_wait_period();
+            psx_advance_cycles(skip);
+        }
+        return;
+    }
+    const int bios_card = pc == 0xBFC07694u;
     if (bios_card) {
         extern uint32_t memory_get_bios_checksum(void);
         if (memory_get_bios_checksum()!=0xC4DAEB88u ||
@@ -360,7 +437,7 @@ static void fps_telemetry_toggle(void) {''')
         (void)nice(10);''')
     
     if src.name=='interrupts.c':
-        change('wait_pc == 0x80029B40u))', 'wait_pc == 0x80029B40u || wait_pc == 0xBFC07694u))')
+        change('wait_pc == 0x80029B40u))', 'wait_pc == 0x80029B40u || wait_pc == 0xBFC07694u || wait_pc == 0x8005721Cu))')
     if src.name=='memcard.c' and not windows:
         # AC1 rewrites whole blocks even for an unchanged save. Check the
         # mounted raw file too, since states can replace the in-memory data.
@@ -499,6 +576,15 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
         entry='int main(int argc, char** argv) {'
         change(entry, (project/'entry.inc').read_text())
     if src.name=='gpu_gl_renderer.c':
+        import json
+        shared=(project/'Bridge/world-mip.inc').read_text()
+        marker='    "vec4 hd_texel_filtered('
+        change(marker,'    '+json.dumps(shared)+'\n'+marker)
+        # Preserve explicit GL filtering, which already uses textureGrad.
+        # Point-filtered HD worlds use the same bounded levels as Vulkan.
+        change('    "    rgb=hd.rgb;\\n"', '''    "    rgb=hd.rgb;\\n"
+    "    if ((v_filter & 32)!=0 && fmode==0 && hd.a==1.0)\\n"
+    "      rgb=worldMip(u_hd_texture,(uv-v_hd_source.xy)/v_hd_source.zw,dx,dy,v_hd_source,v_limits,rgb);\\n"''')
         change('void gl_renderer_present(const uint32_t *pixels,',
                '#include "offscreen.h"\nstatic AC1Movie ac_gl_movie;\nvoid gl_renderer_present(const uint32_t *pixels,')
         change('    } else { ac_movie_stop(); gpu_fmv_hd_reset_tracking(); }',
