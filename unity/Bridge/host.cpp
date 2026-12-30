@@ -1,4 +1,6 @@
 #include <sys/shm.h>
+#include <sys/stat.h>
+#include <system_error>
 #include <atomic>
 #include <cerrno>
 #include <poll.h>
@@ -14,6 +16,7 @@
 #include <cstring>
 #include <cstdlib>
 #include "offscreen.h"
+#include "frame-wait.h"
 
 // One bounded pipe per game. Keep stdout/stderr ordered and drain pending
 // lines at exit even when a compiler grandchild still has the pipe open.
@@ -50,6 +53,34 @@ struct LogDrain {
     }
 };
 
+static int renderer_result(int status) {
+    if (WIFEXITED(status) && WEXITSTATUS(status)==0) return 0;
+    if (WIFSIGNALED(status))
+        fprintf(stderr,"AC1 renderer terminated by signal %d\n",WTERMSIG(status));
+    else
+        fprintf(stderr,"AC1 renderer exited with status %d\n",WIFEXITED(status) ? WEXITSTATUS(status) : status);
+    return 3;
+}
+
+// Let the game thread handle the same quit event as a native window close.
+// Calling exit() from a SIGTERM handler can reenter the allocator, the
+// overlay loader or the card writer while it is still using its own state.
+static int close_renderer(pid_t game,AC1Channel *io) {
+    ac_request_close(io);
+    int status=0;
+    // Stay inside AC1Session.Dispose's 3500 ms transport wait.
+    for (int i=0;i<150;++i) {
+        pid_t done=waitpid(game,&status,WNOHANG);
+        if (done==game) return renderer_result(status);
+        if (done<0 && errno!=EINTR) return 3;
+        usleep(20000);
+    }
+    fprintf(stderr,"AC1 renderer did not close within 3 seconds\n");
+    kill(game,SIGKILL);
+    while (waitpid(game,nullptr,0)<0 && errno==EINTR) {}
+    return 3;
+}
+
 static int transport(char **args){
     unsigned char packet[14];
     if (fread(packet,sizeof(packet),1,stdin)!=1) return 1;
@@ -60,6 +91,7 @@ static int transport(char **args){
     if(ptr==(void*)-1) return 2;
     auto* io=static_cast<AC1Channel*>(ptr);
     auto* direct=&io->frames;
+    ac_offer_frame_wake(io);
     char id[32];
     snprintf(id,sizeof(id),"%d",shmid);
     setenv("AC1_FRAME_ID",id,1);
@@ -96,7 +128,7 @@ static int transport(char **args){
     int status=0;
     unsigned char previous[14]={};
     do {
-        if(waitpid(game,&status,WNOHANG)==game) return WIFEXITED(status) && WEXITSTATUS(status)==0 ? 0 : 3;
+        if(waitpid(game,&status,WNOHANG)==game) return renderer_result(status);
         int bank=(packet[12]>>2)&1;
         bool wantsMesh=packet[12]&16;
         packet[12]&=0x63;
@@ -125,11 +157,7 @@ static int transport(char **args){
             __atomic_compare_exchange_n(&direct->state,&expected,(wantsMesh ? AC1_MESH0 : AC1_WRITE0)+bank,
                                         false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
             // Keep forwarding controls even while a paused game produces no frames.
-            for (int i=0;i<24;i++) {
-                int state=__atomic_load_n(&direct->state,__ATOMIC_ACQUIRE);
-                if (state==AC1_READY || state==AC1_REPEAT) break;
-                usleep(500);
-            }
+            ac_wait_frame(io);
             int reply=__atomic_load_n(&direct->state,__ATOMIC_ACQUIRE);
             bool fresh=reply==AC1_READY;
             int tag=fresh ? -3 : -2;
@@ -139,13 +167,7 @@ static int transport(char **args){
             continue;
         }
     } while(fread(packet,sizeof(packet),1,stdin)==1);
-    kill(game,SIGTERM);
-    for(int i=0;i<100;i++){
-        if(waitpid(game,&status,WNOHANG)==game) return 0;
-        usleep(20000);
-    }
-    kill(game,SIGKILL); waitpid(game,nullptr,0);
-    return 0;
+    return close_renderer(game,io);
 }
 
 #include <dlfcn.h>
@@ -154,6 +176,67 @@ static int transport(char **args){
 #include <vector>
 #include <sys/socket.h>
 namespace fs=std::filesystem;
+
+// Detailed Unity timings are emitted on the main thread. As for the game log, a
+// synchronous allocation on a slow filesystem can stall the sampled frame.
+// Give Unity a path it can open normally, backed by a bounded Linux pipe.
+// Keep the direct log path if a pipe or /proc is unavailable.
+class PlayerLog {
+    LogDrain drain;
+    int writer=-1;
+public:
+    explicit PlayerLog(std::string& path) {
+        // Queue the half-second diagnostic stream. The normal FPS counter
+        // doesn't emit it, so leave the ordinary player log alone.
+        if (getenv("AC1_SYNC_LOG")) return;
+        const char *mode=getenv("AC1_ASYNC_PLAYER_LOG");
+        if (!mode) mode=getenv("PSX_RUNTIME_PERF_DIAG");
+        if (!mode || std::strcmp(mode,"1")) return;
+        int pipefd[2];
+        if (pipe2(pipefd,O_CLOEXEC)<0) return;
+        const auto release=[&] { close(pipefd[0]); close(pipefd[1]); };
+        std::string queue="/proc/self/fd/"+std::to_string(pipefd[1]);
+        if (access(queue.c_str(),W_OK)!=0) { release(); return; }
+        int out=open(path.c_str(),O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
+        if (out<0) { release(); return; }
+        struct stat st{};
+        if (fstat(out,&st)<0 || !S_ISREG(st.st_mode) || ftruncate(out,0)<0) {
+            close(out);
+            release();
+            return;
+        }
+        try { drain.start(pipefd[0],out); }
+        catch (const std::system_error&) {
+            close(out);
+            release();
+            return;
+        }
+        writer=pipefd[1];
+        path.swap(queue);
+    }
+    ~PlayerLog() {
+        if (writer>=0) close(writer);
+    }
+};
+
+// Some Linux drivers disable their disk cache when the user cache root
+// is missing at context creation. In a fresh profile this put the first
+// expensive textured draw on the audio-critical path. Make only the user
+// cache root, before either renderer starts. Keep explicit driver choices
+// and existing permissions intact. A read-only profile must still launch.
+static void prepare_gpu_cache_home() {
+    if (getenv("__GL_SHADER_DISK_CACHE_PATH")) return;
+    const char* enabled=getenv("__GL_SHADER_DISK_CACHE");
+    if (enabled && !strcmp(enabled,"0")) return;
+    const char* cache=getenv("XDG_CACHE_HOME");
+    if (cache && *cache) {
+        if (cache[0]=='/') (void)mkdir(cache,0700);
+        return;
+    }
+    const char* home=getenv("HOME");
+    if (home && home[0]=='/' && home[1])
+        (void)mkdir((fs::path(home)/".cache").c_str(),0700);
+}
 
 // Run the existing transport and the native renderer as modes of the
 // selected game. Only Unity presents a visible window.
@@ -170,6 +253,7 @@ extern "C" int ac_start(int argc,char **argv) {
         fprintf(stderr,"Cannot open Unity data at %s\n",data.c_str());
         return 2;
     }
+    prepare_gpu_cache_home();
     // Child X clients use the private virtual screen. Unity keeps the desktop display.
     auto lib=dlopen((player/"UnityPlayer.so").c_str(),RTLD_NOW|RTLD_GLOBAL);
     auto play=lib ? reinterpret_cast<int(*)(int,char**)>(dlsym(lib,"_Z10PlayerMainiPPc")) : nullptr;
@@ -180,6 +264,15 @@ extern "C" int ac_start(int argc,char **argv) {
     unsetenv("AC1_PIPE");
     unsetenv("AC1_DISPLAY_CAPTURE");
     setenv("AC1_UI_DIR",ui,1);
+    setenv("AC1_LOADING_CHANNEL","1",1);
+    setenv("AC1_LOADING_MODULES","1",1);
+    setenv("AC1_LOADING_RETURN","1",1);
+    // Preview only. Let an explicit diagnostic override disable any path.
+    if (exe.filename()=="AC1" || exe.filename()=="ArmoredCoreProjectPhantasma") {
+        setenv("AC1_MOVIE_HANDOFF","1",0);
+        setenv("AC1_VK_HD_COPY","1",0);
+        setenv("AC1_VK_EARLY_RECYCLE","1",0);
+    }
     setenv("AC1_DATA",root.c_str(),1);
     setenv("AC1_RETURN_FILE",(fs::path(ui)/"return").c_str(),1);
     setenv("AC1_TITLE",exe.filename()=="AC1" ? "armored-core" :
@@ -212,8 +305,12 @@ extern "C" int ac_start(int argc,char **argv) {
     // applies the actual profile. Start with the bridge's native dimensions.
     char mode[]="-screen-fullscreen", windowed[]="0";
     char width[]="-screen-width", w[]="960", height[]="-screen-height", h[]="540";
-    char *args[]={path.data(),vulkan,logFlag,log.data(),mode,windowed,width,w,height,h,nullptr};
-    int status=play(10,args);
+    int status;
+    {
+        PlayerLog logging(log);
+        char *args[]={path.data(),vulkan,logFlag,log.data(),mode,windowed,width,w,height,h,nullptr};
+        status=play(10,args);
+    }
     bool back=fs::exists(fs::path(ui)/"return");
     fs::remove_all(ui,ec);
     if (back && !getenv("RECOMPLAUNCHER_DATA")) {

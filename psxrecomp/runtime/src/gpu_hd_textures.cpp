@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <vector>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -98,6 +97,11 @@ bool make_query(uint16_t texpage, uint16_t cx, uint16_t cy, const int limits[4],
     int first[2] = {255,255}, last[2] = {0,0};
     for (int axis = 0; axis < 2; ++axis) {
         int mask = (window >> (axis * 5)) & 31;
+        if (!mask) {
+            first[axis] = limits[axis];
+            last[axis] = limits[axis + 2];
+            continue;
+        }
         int offset = (window >> (10 + axis * 5)) & 31;
         for (int p = limits[axis]; p <= limits[axis + 2]; ++p) {
             const int mapped = window_coord(p, mask, offset);
@@ -161,8 +165,9 @@ void native_pixel(const HdTextureDrawQuery& query, const std::array<uint16_t,256
     output[2] = static_cast<uint8_t>((((word >> 10) & 31u) * 255u + 15u) / 31u);
     output[3] = !word ? 0 : (word & 0x8000u) ? 128 : 255;
 }
-std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
-    const std::array<DuckTextureMatch,kMaxParts>& matches, size_t count,
+// Cheap enough to reject a warm hint without allocating a full signature
+// or querying the replacement pack while the stage is still loading.
+std::array<uint64_t,4> composition_header(const HdTextureDrawQuery& query,
     std::array<uint16_t,256>& palette) {
     const unsigned per_word = 4u >> query.depth;
     const unsigned first_word = query.u_first / per_word, last_word = query.u_last / per_word;
@@ -170,13 +175,21 @@ std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
     const size_t palette_size = query.depth == HD_TEXTURE_DEPTH_4BPP ? 16 : query.depth == HD_TEXTURE_DEPTH_8BPP ? 256 : 0;
     for (size_t i = 0; i < palette_size; ++i)
         palette[i] = query.vram[(query.clut_y & 511u) * 1024u + ((query.clut_x + i) & 1023u)];
-    std::vector<uint64_t> signature{
+    return {
         static_cast<uint64_t>(query.page_x) | (static_cast<uint64_t>(query.page_y) << 16) | (static_cast<uint64_t>(query.depth) << 32),
         static_cast<uint64_t>(query.u_first) | (static_cast<uint64_t>(query.v_first) << 8) |
             (static_cast<uint64_t>(query.u_last) << 16) | (static_cast<uint64_t>(query.v_last) << 24),
         duck_texture_hash_rect(query.vram, query.vram_word_count, query.page_x + first_word,
             query.page_y + query.v_first, last_word - first_word + 1, native_height),
         duck_texture_hash_words_le(palette.data(), palette_size)};
+}
+std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
+    const std::array<DuckTextureMatch,kMaxParts>& matches, size_t count,
+    std::array<uint16_t,256>& palette) {
+    const auto header = composition_header(query,palette);
+    std::vector<uint64_t> signature;
+    signature.reserve(header.size()+1+10*count);
+    signature.insert(signature.end(),header.begin(),header.end());
     signature.push_back(duck_texture_pack_linear_filter(session->duck) != 0);
     for (size_t i = 0; i < count; ++i) {
         const auto& match = matches[i];
@@ -689,3 +702,5 @@ extern "C" void gpu_hd_textures_observe_draw(uint16_t tp, uint16_t cx, uint16_t 
         ++session->diag.draw_queries; dump_query(query, semi);
     }
 }
+
+#include "ac_preload_hd.inc"

@@ -6,7 +6,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 text = (ROOT / "unity/Bridge/performance.inc").read_text(encoding="utf-8")
-start = text.index("static void unity_cache_status_sample()")
+start = text.index("static void unity_cache_status_sample(")
 end = text.index("\nstatic void unity_perf_sample()", start)
 function = text[start:end]
 
@@ -18,12 +18,15 @@ with tempfile.TemporaryDirectory(prefix="ac1-cache-dialog-") as tmp:
 #include <cstring>
 #include <string>
 static int busy;
+static int work;
+static int built;
+int autocompile_has_work(void) { return work; }
 static int exit_code;
 static int result_seen = 1;
 int autocompile_busy(void) { return busy; }
 int autocompile_status_json(char* out, int cap) {
-    return std::snprintf(out, cap, "{\"last_exit\":%d,\"shard_fail\":%d,\"shard_result_seen\":%d}",
-                         exit_code, exit_code != 0, result_seen);
+    return std::snprintf(out, cap, "{\"last_exit\":%d,\"shard_fail\":%d,\"shard_ok\":%d,\"shard_result_seen\":%d}",
+                         exit_code, exit_code != 0, built, result_seen);
 }
 ''' + function + r'''
 static void expect(const std::string& path, const char* expected) {
@@ -44,6 +47,18 @@ int main(int argc, char** argv) {
     unity_cache_status_sample();
     expect(path, "");
     busy = 1;
+    unity_cache_status_sample();
+    expect(path, "");
+    busy = 0;
+    unity_cache_status_sample();
+    expect(path, "");
+    busy = 1;
+    unity_cache_status_sample();
+    expect(path, "");
+    work = built = 1;
+    // Mapped work belongs only to the dedicated loading screen.
+    unity_cache_status_sample(true);
+    expect(path, "");
     // Simulate an unavailable UI folder and retry without a busy transition.
     setenv("AC1_UI_DIR", (path + "/absent").c_str(), 1);
     unity_cache_status_sample();
@@ -53,6 +68,13 @@ int main(int argc, char** argv) {
     busy = 0;
     unity_cache_status_sample();
     expect(path, "ready\n");
+    work = built = 0;
+    busy = 1;
+    unity_cache_status_sample();
+    busy = 0;
+    unity_cache_status_sample();
+    expect(path, "ready\n");
+    work = 1;
     busy = 1;
     unity_cache_status_sample();
     expect(path, "building\n");

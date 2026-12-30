@@ -39,6 +39,66 @@ public sealed class AC1Session : IDisposable
         MovieFilter=Math.Max(0,Math.Min(3,Marshal.ReadInt32(header,4)));
     }
 
+    // Appended only by matching Linux hosts. Older players and fallback
+    // transports must never read or acknowledge the extended layout.
+    readonly bool loadingChannel=Environment.GetEnvironmentVariable("AC1_LOADING_CHANNEL")=="1";
+    const int LoadingOffset=CombatOffset+4;
+    readonly bool returnChannel=Environment.GetEnvironmentVariable("AC1_LOADING_RETURN")=="1";
+    public ulong ReadLoading(out uint returnId) {
+        returnId=0;
+        if (!loadingChannel) return 0;
+        lock (gate) {
+            if (shared==IntPtr.Zero || Transport!="shared memory") return 0;
+            ulong word=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset));
+            if (word!=0 || !moduleChannel || !returnChannel) return word;
+            // Native visits always have a nonzero high word. A reverse
+            // transition only has a tag in the otherwise idle module slot.
+            ulong hint=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16));
+            if ((hint>>16)!=0x5243ul) return 0;
+            Thread.MemoryBarrier();
+            word=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset));
+            if (word==0 && unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16))==hint)
+                returnId=(uint)(hint&65535);
+            return word;
+        }
+    }
+    public ulong LoadingState {
+        get { uint unused; return ReadLoading(out unused); }
+    }
+
+    readonly bool moduleChannel=Environment.GetEnvironmentVariable("AC1_LOADING_MODULES")=="1";
+    public uint LoadingModules(uint visit) {
+        if (!loadingChannel || !moduleChannel || visit==0) return 0;
+        lock (gate) {
+            if (shared==IntPtr.Zero || Transport!="shared memory") return 0;
+            ulong value=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16));
+            return (uint)(value>>32)==visit ? (uint)value : 0;
+        }
+    }
+
+    public void PresentedLoading(uint visit) {
+        if (!loadingChannel) return;
+        lock (gate) {
+            if (shared!=IntPtr.Zero && Transport=="shared memory")
+                Marshal.WriteInt32(shared,LoadingOffset+12,unchecked((int)visit));
+        }
+    }
+
+    public bool ShowLoading(uint visit) {
+        if (!loadingChannel) return false;
+        lock (gate) {
+            if (shared==IntPtr.Zero || Transport!="shared memory") return false;
+            if (visit!=0) Marshal.WriteInt32(shared,LoadingOffset+12,0);
+            Marshal.WriteInt32(shared,LoadingOffset+8,unchecked((int)visit));
+            if (visit==0) return true;
+            // A native handoff that raced selection wins before rendering.
+            Thread.MemoryBarrier();
+            if (unchecked((uint)(Marshal.ReadInt64(shared,LoadingOffset)>>32))==visit) return true;
+            Marshal.WriteInt32(shared,LoadingOffset+8,0);
+            return false;
+        }
+    }
+
     public bool CombatActive {
         get {
             lock (gate) {
@@ -92,16 +152,71 @@ public sealed class AC1Session : IDisposable
     public double FrameArrival { get; private set; }
     public static double Clock => (double)Stopwatch.GetTimestamp()/Stopwatch.Frequency;
     int overwritten;
-    bool pace, waiting;
+    bool pace, moviePace, combatPace, waiting;
+
+    // Both raw banks are immutable under gate until the next request.
+    // A 30 Hz reader can miss a whole change during a short producer burst.
+    // Save at most one image. Ordinary frames do no pixel comparisons.
+    long savedAt;
+    bool savedMovie;
+    byte[] savedPixels;
+
+    void DropSaved() {
+        if (savedAt==0) return;
+        savedAt=0;
+        ++overwritten;
+    }
+
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+    [DllImport("libc",EntryPoint="memcmp")]
+    static extern int ComparePixels(IntPtr a,IntPtr b,UIntPtr count);
+    int MatchingBytes(int next,long arrived,out bool movie) {
+        movie=false;
+        if ((!moviePace && !combatPace) || pace || !active || !sceneReady ||
+            shared==IntPtr.Zero || Transport!="shared memory" || next==bank ||
+            readyAt==0 || arrived<readyAt || arrived-readyAt>Stopwatch.Frequency/20 ||
+            LoadingState!=0) return 0;
+        var a=IntPtr.Add(shared,2*Bytes+4+bank*SceneBytes);
+        var b=IntPtr.Add(shared,2*Bytes+4+next*SceneBytes);
+        int kind=Marshal.ReadInt32(a);
+        if (kind!=Marshal.ReadInt32(b)) return 0;
+        if (kind==0) return combatPace && CombatActive ? Bytes : 0;
+        if (kind!=-1 || !moviePace) return 0;
+        int w=Marshal.ReadInt32(a,12), h=Marshal.ReadInt32(a,16);
+        if (w<=0 || w>Width || h<=0 || h>Height ||
+            w!=Marshal.ReadInt32(b,12) || h!=Marshal.ReadInt32(b,16) ||
+            Marshal.ReadInt32(a,4)!=Marshal.ReadInt32(b,4)) return 0;
+        movie=true;
+        return w*h*4;
+    }
+
+    void SaveUnread(int next,long arrived) {
+        int count=MatchingBytes(next,arrived,out bool movie);
+        if (count==0) { DropSaved(); return; }
+        IntPtr first=IntPtr.Add(shared,bank*Bytes);
+        IntPtr second=IntPtr.Add(shared,next*Bytes);
+        if (ComparePixels(first,second,new UIntPtr((uint)count))==0) return;
+        DropSaved();
+        if (savedPixels==null || savedPixels.Length!=count) savedPixels=new byte[count];
+        Marshal.Copy(first,savedPixels,0,count);
+        savedAt=readyAt;
+        savedMovie=movie;
+        ready=false;
+    }
+#endif
     // Count complete frames replaced before Unity consumed them. Timeouts and
     // explicit repeats from the host do not publish a bank.
     void PublishBank(bool direct, ref int next)
     {
         long arrived=Stopwatch.GetTimestamp();
-        // At 60 Hz the worker can beat Update by a few milliseconds. Both
-        // banks are complete here. Let Update finish with the old one before
-        // recycling it, without ever blocking the game or Unity main thread.
-        if (ready && direct && pace && !closing) {
+        // Both banks are complete. Give the main thread a short chance to
+        // take the earlier one in Update or OnPreCull before recycling it.
+        // Monitor.Wait releases the gate so input and pickup can proceed.
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+        if (ready && direct && !closing) SaveUnread(next,arrived);
+        else DropSaved();
+#endif
+        if (ready && direct && !closing && pace) {
             waiting=true;
             Monitor.Wait(gate,8);
             waiting=false;
@@ -134,6 +249,7 @@ public sealed class AC1Session : IDisposable
     {
         lock (gate) {
             active = focused;
+            if (!focused) DropSaved();
             if (!focused) { pressed = 0; clicks = 0; scroll = 0; }
             pressed |= keys & ~held;
             held = keys;
@@ -260,7 +376,10 @@ public sealed class AC1Session : IDisposable
                 }
                 if (id >= 0) {
                     if (shared == IntPtr.Zero) {
-                        var address = shmat(id,IntPtr.Zero,0x1000); // SHM_RDONLY
+                        // The new direct channel also carries a Unity-owned
+                        // acknowledgement. Other frame sources are read-only.
+                        int flags=direct && loadingChannel ? 0 : 0x1000; // SHM_RDONLY
+                        var address = shmat(id,IntPtr.Zero,flags);
                         if (address == new IntPtr(-1)) throw new IOException("Shared image attach failed.");
                         shared = address;
                     }
@@ -279,6 +398,7 @@ public sealed class AC1Session : IDisposable
                         var temp = pending;
                         pending = frame;
                         frame = temp;
+                        DropSaved();
                         if (ready) ++overwritten;
                         readyAt=Stopwatch.GetTimestamp();
                         ready=true;
@@ -306,13 +426,32 @@ public sealed class AC1Session : IDisposable
         return true;
     }
 
-    public bool Take(Action<IntPtr,int> upload, Action<byte[]> fallback, Func<IntPtr,int,bool> scene, bool paceFrames)
+    public bool Take(Action<IntPtr,int> upload, Action<byte[]> fallback, Func<IntPtr,int,bool> scene, bool paceFrames,
+                     bool paceMovies=false, bool paceCombat=false)
     {
         lock (gate) {
             pace=paceFrames;
+            moviePace=paceMovies;
+            combatPace=paceCombat;
             if (!ready) return false;
-            FrameArrival=(double)readyAt/Stopwatch.Frequency;
             ReadFrameFormat();
+            if (savedAt!=0) {
+                long age=Stopwatch.GetTimestamp()-savedAt;
+                if (!closing && sceneReady && scene==null && shared!=IntPtr.Zero &&
+                    Transport=="shared memory" && active && !pace && LoadingState==0 &&
+                    age>=0 && age<=Stopwatch.Frequency/15 &&
+                    (savedMovie ? moviePace && MovieFilter>=0 :
+                                  combatPace && MovieFilter<0 && CombatActive) &&
+                    savedPixels.Length==FrameWidth*FrameHeight*4) {
+                    FrameArrival=(double)savedAt/Stopwatch.Frequency;
+                    savedAt=0;
+                    fallback(savedPixels);
+                    // The bank selected above remains ready for the next poll.
+                    return true;
+                }
+                DropSaved();
+            }
+            FrameArrival=(double)readyAt/Stopwatch.Frequency;
             if (shared == IntPtr.Zero) fallback(pending);
             else if (!sceneReady || scene==null || !scene(shared,bank))
                 upload(IntPtr.Add(shared,bank*Bytes),FrameWidth*FrameHeight*4);

@@ -34,3 +34,8 @@ namespace ModSettings {
 std::vector<ModFeature> load(const std::filesystem::path& catalog, const std::filesystem::path& path);
 bool save(const std::filesystem::path& path, std::vector<ModFeature>& features);
 }
+
+namespace MasterRoster {
+std::vector<std::string> read(const std::filesystem::path& path);
+bool update(const std::filesystem::path& path, const std::vector<std::string>& edits);
+}

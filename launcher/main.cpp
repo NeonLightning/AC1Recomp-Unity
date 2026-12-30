@@ -59,8 +59,8 @@ struct GameDef {
 
 static const GameDef kGames[] = {
     {"armored-core", "Armored Core", "AC1", "games/armored-core", "SCUS-94182"},
-    {"project-phantasma", "Project Phantasma", "ArmoredCoreProjectPhantasma", "games/project-phantasma", "SLUS-006.70"},
-    {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena", "SLUS-010.30"},
+    {"project-phantasma", "Project Phantasma", "ArmoredCoreProjectPhantasma", "games/project-phantasma", "SLUS-00670"},
+    {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena", "SLUS-01030"},
 };
 static const int kGameCount = (int)(sizeof(kGames) / sizeof(kGames[0]));
 static Music::Settings g_music[kGameCount];
@@ -73,7 +73,7 @@ static const int kPathCap = 1024;
 // Everything is an int so one table can load and save it.
 struct CommonSettings {
     int window = 1;  // index into kWindowW
-    int renderer = 1;  // 0 software, 1 opengl, 2 vulkan
+    int renderer = 2;  // Prefer the discrete GPU on new installs. Keep stored selections.
     int res = 1;       // 0..7 = Nx scale, 8.. = kResPresets
     int dynres = 0;
     int dynres_min = 0;  // same index scale as res
@@ -89,7 +89,7 @@ struct CommonSettings {
     int scanlines = 0;
     int scan_strength = 50;
     int vsync = 1;  // 0 immediate, 1 on, 2 adaptive
-    int interp = 0, lock_30fps = 0;
+    int interp = 0, lock_30fps = 1, dynamic_frame_skip = 0;
     int fov = 100;  // percent
     int lowlat = 1;
     int render_thread = 1;  // OpenGL runs GPU commands on its own worker by default.
@@ -104,6 +104,7 @@ struct CommonSettings {
     int fastboot = 0;
     int bioshle = 1;
     int skipfmv = 0;
+    int mission_cache = 3; // Preserve the saved Quick (0), Full (1) and Build on load (2) values.
     int rewind = 0;
     int rewind_depth = 0;     // index into kRewindDepth
     int rewind_interval = 4;  // index into kRewindInterval
@@ -265,12 +266,14 @@ static void init_fields() {
         {"texfilter", &c.texfilter, 0, 2}, {"aa", &c.aa, 0, 1}, {"fmv", &c.fmv, 0, 3},
         {"geometry", &c.geometry, 0, 1}, {"persp", &c.persp, 0, 1}, {"screen", &c.screen, 0, 3},
         {"scanlines", &c.scanlines, 0, 1}, {"scan_strength", &c.scan_strength, 0, 100},
-        {"vsync", &c.vsync, 0, 2}, {"interp", &c.interp, 0, 1}, {"lock_30fps", &c.lock_30fps, 0, 1}, {"fov", &c.fov, 50, 200},
+        {"vsync", &c.vsync, 0, 2}, {"interp", &c.interp, 0, 1},
+        {"dynamic_frame_skip", &c.dynamic_frame_skip, 0, 1}, {"lock_30fps", &c.lock_30fps, 0, 1}, {"fov", &c.fov, 50, 200},
         {"lowlat", &c.lowlat, 0, 1}, {"render_thread", &c.render_thread, 0, 1},
         {"present_thread", &c.present_thread, 0, 1}, {"frame_gen", &c.frame_gen, 0, 1},
         {"rate", &c.rate, 0, 3}, {"audio", &c.audio, 0, 1},
         {"ff_audio", &c.ff_audio, 0, 1}, {"volume", &c.volume, 0, 100},
         {"spuhq", &c.spuhq, 0, 1}, {"slot", &c.slot, 1, 12}, {"fastboot", &c.fastboot, 0, 1},
+        {"mission_cache", &c.mission_cache, 0, 3},
         {"bioshle", &c.bioshle, 0, 1}, {"skipfmv", &c.skipfmv, 0, 1}, {"rewind", &c.rewind, 0, 1},
         {"rewind_depth", &c.rewind_depth, 0, 3}, {"rewind_interval", &c.rewind_interval, 0, 4},
         {"ff_speed", &c.ff_speed, 2, 16}, {"dual", &c.dual, 0, 1}, {"dual_dup", &c.dual_dup, 0, 1},
@@ -415,25 +418,28 @@ static fs::path find_root() {
 
 static std::vector<std::string> read_roster(int g) {
     std::vector<std::string> out;
-    std::ifstream f(config_dir(g) / "game.toml");
-    std::string l;
-    bool in_list = false;
-    while (std::getline(f, l)) {
-        const std::string t = trim(l);
-        if (!in_list && t.rfind("discs", 0) == 0 && t.find('[') != std::string::npos) {
-            in_list = true;
-        } else if (!in_list && t.rfind("disc", 0) == 0 && t.find('"') != std::string::npos) {
-            const size_t a = t.find('"'), b = t.rfind('"');
-            if (b > a) out.push_back(t.substr(a + 1, b - a - 1));
-            break;
+    const auto path = config_dir(g) / "game.toml";
+    if (std::strcmp(kGames[g].id, "master-of-arena") == 0) {
+        out = MasterRoster::read(path);
+        if (out.empty()) {
+            // Retain both existing hub preferences. Never infer a partial roster.
+            out.resize(2);
+            std::fprintf(stderr, "launcher: cannot read the Master of Arena disc list\n");
         }
-        if (in_list) {
+    } else {
+        // The other two launchers use the original single-image setting.
+        std::ifstream f(path);
+        std::string l;
+        while (std::getline(f, l)) {
+            const std::string t = trim(l);
+            if (!TomlDoc::is_key(t, "disc")) continue;
             const size_t a = t.find('"'), b = t.rfind('"');
             if (a != std::string::npos && b > a) out.push_back(t.substr(a + 1, b - a - 1));
-            if (t.find(']') != std::string::npos) break;
+            break;
         }
     }
     for (auto& d : out) {
+        if (d.empty()) continue;
         fs::path p(d);
         if (p.is_relative()) p = g_root / p;
         d = p.string();
@@ -624,6 +630,7 @@ static void load_hub() {
         const size_t eq = l.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = trim(l.substr(0, eq)), v = trim(l.substr(eq + 1));
+        if (k == "lock_30fps" && v != "0" && v != "1") continue;
         const int n = std::atoi(v.c_str());
         bool done = false;
         for (auto& fld : g_fields)
@@ -815,27 +822,11 @@ static bool save_mod_features() {
 }
 
 // The runtime builds its disc roster from the staged game.toml, so the chosen images go there.
-static void rewrite_roster(int g) {
-    const fs::path path = config_dir(g) / "game.toml";
-    TomlDoc d;
-    d.load(path);
-    size_t a = d.lines.size(), b = a;
-    for (size_t i = 0; i < d.lines.size(); ++i) {
-        const std::string t = trim(d.lines[i]);
-        if (t.rfind("discs", 0) == 0 && t.find('[') != std::string::npos) {
-            a = i;
-            for (b = i; b < d.lines.size(); ++b)
-                if (d.lines[b].find(']') != std::string::npos) break;
-            break;
-        }
-    }
-    if (a >= d.lines.size() || b >= d.lines.size()) return;
-    std::vector<std::string> block{"discs = ["};
-    for (const auto& e : g_state[g].edit) block.push_back("    " + quote(e.data()) + ",");
-    block.push_back("]");
-    d.lines.erase(d.lines.begin() + (long)a, d.lines.begin() + (long)b + 1);
-    d.lines.insert(d.lines.begin() + (long)a, block.begin(), block.end());
-    d.save(path);
+static bool rewrite_roster(int g) {
+    if (std::strcmp(kGames[g].id, "master-of-arena") != 0) return false;
+    std::vector<std::string> paths;
+    for (const auto& e : g_state[g].edit) paths.emplace_back(e.data());
+    return MasterRoster::update(config_dir(g) / "game.toml", paths);
 }
 
 static void apply_to_game(int g) {
@@ -878,6 +869,7 @@ static void apply_to_game(int g) {
     std::snprintf(buf, sizeof(buf), "%.2f", c.scan_strength / 100.0);
     d.set("video", "scanline_strength", buf);
     d.set("video", "frame_interpolation", tf(c.interp));
+    d.set("video", "dynamic_frame_skip", tf(c.dynamic_frame_skip));
     std::snprintf(buf, sizeof(buf), "%.2f", c.fov / 100.0);
     d.set("video", "fov_scale", buf);
     if (find_feature("pgxp")) {
@@ -929,10 +921,13 @@ static void apply_to_game(int g) {
 
     GameState& s = g_state[g];
     if (s.multi()) {
-        rewrite_roster(g);
-        const int idx = std::clamp(s.boot, 1, (int)s.edit.size());
-        d.set("disc", "selected", std::to_string(idx));
-        d.set("disc", "path", quote(s.edit[(size_t)idx - 1].data()));
+        if (rewrite_roster(g)) {
+            const int idx = std::clamp(s.boot, 1, (int)s.edit.size());
+            d.set("disc", "selected", std::to_string(idx));
+            d.set("disc", "path", quote(s.edit[(size_t)idx - 1].data()));
+        } else {
+            std::fprintf(stderr, "launcher: Master of Arena roster unchanged. Check game.toml.\n");
+        }
     } else if (!s.edit.empty() && s.edit[0][0]) {
         d.set("disc", "path", quote(s.edit[0].data()));
     }
@@ -1196,9 +1191,13 @@ static void panel_display(int selected) {
     combo_row("VSync", &c.vsync, kVs, 3,
               "Syncs frames to your display to prevent tearing. Adaptive only syncs when running at full speed.");
     check_row("Lock to 30 FPS", &c.lock_30fps,
-              "Show 30 frames per second at normal speed. A 60 FPS replacement movie plays every other frame and keeps its original duration and sound.");
+              "On by default. Show 30 frames per second at normal game speed. Turn this off for frame blending or dynamic frame skipping.");
     ImGui::BeginDisabled(c.lock_30fps != 0);
     check_row("Frame interpolation", &c.interp, "Blend subtle motion with up to 50% of the previous frame. Sharp changes use the new frame. The 30 FPS cap disables blending.");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(c.lock_30fps != 0 || c.renderer == 0);
+    check_row("Dynamic frame skipping", &c.dynamic_frame_skip,
+              "Experimental. During offline combat, Vulkan can reuse an unchanged frame. Threaded OpenGL can skip a late frame when a newer one is queued. Game speed and audio stay unchanged. Turn off if motion looks uneven.");
     ImGui::EndDisabled();
 }
 
@@ -1667,6 +1666,64 @@ static void panel_game(int g) {
         path_row("Disc image", s.edit[0].data(), true, false, "Select a CUE, BIN, raw ISO or CHD");
     }
     ImGui::Spacing();
+#if defined(__linux__)
+    {
+        constexpr auto label = "Mission cache";
+        constexpr auto combat = "Combat focused##hub_cache";
+        constexpr auto quick = "Quick setup##hub_cache";
+        constexpr auto load = "Build on load##hub_cache";
+        constexpr auto full = "Full setup##hub_cache";
+        const auto& style = ImGui::GetStyle();
+        const float gap = style.ItemSpacing.x;
+        const auto width = [&](const char* title) {
+            return std::ceil(ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                             ImGui::CalcTextSize(title, nullptr, true).x);
+        };
+        const float row = width(combat) + width(quick) + width(load) + width(full) + 3 * gap;
+        const float available = ImGui::GetContentRegionAvail().x;
+        if (available >= ImGui::CalcTextSize(label).x + 16 * g_ui + row)
+            row_label(label, row);
+        else
+            note(label);
+        float remaining=ImGui::GetContentRegionAvail().x;
+        const auto option=[&](const char* title, int value, bool first=false) {
+            const float button=width(title);
+            if (!first && remaining >= gap + button) {
+                ImGui::SameLine(0, gap);
+                remaining-=gap;
+            } else if (!first) {
+                remaining=ImGui::GetContentRegionAvail().x;
+            }
+            ImGui::RadioButton(title, &g_common.mission_cache, value);
+            remaining-=button;
+        };
+        option(combat, 3, true);
+        option(quick, 0);
+        option(load, 2);
+        option(full, 1);
+        if (g==2) note(g_common.mission_cache == 3 ?
+            "Prepare shared combat code from Disc 1 for missions and both Arena discs." :
+            g_common.mission_cache == 2 ?
+            "Build missing code on combat loads. First visits may take several minutes." :
+            g_common.mission_cache == 1 ?
+            "Prepare all mapped Master of Arena modules from Disc 1 for both discs." :
+            "Read map data ahead and reuse existing modules on both discs.");
+        else if (g==1) note(g_common.mission_cache == 3 ?
+            "Prepare the common A.C. Test, mission and Arena code during setup." :
+            g_common.mission_cache == 2 ?
+            "Build missing code on combat loads. First visits may take several minutes." :
+            g_common.mission_cache == 1 ?
+            "Prepare all mapped Project Phantasma combat modules during setup." :
+            "Read map data ahead and reuse existing modules. Skip the setup build.");
+        else note(g_common.mission_cache == 3 ?
+            "Prepare common combat code at setup. US 1.0 covers missions. US 1.1 covers the pilot test." :
+            g_common.mission_cache == 2 ?
+            "Build missing code at load time for US 1.0 missions or the US 1.1 pilot test." :
+            g_common.mission_cache == 1 ?
+            "Build the pilot test at setup for either US disc, plus all US 1.0 missions." :
+            "Reuse cached code without waiting for builds. US 1.1 covers the pilot test only.");
+    }
+#endif
     if (g == 0) undub_disc_status();
     if (g_undub[g]) note("For live Undub, select an original US disc and import Xdelta under Mods. Already patched images work with Undub off.");
     if (ImGui::Button(single_title ? "Advanced disc and memory card tools" :
@@ -1842,6 +1899,8 @@ static bool launch_game(int g, bool own_launcher) {
     if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
     if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
 #else
+    if (setenv("AC1_MISSION_CACHE",g_common.mission_cache == 3 ? "combat" :
+                       g_common.mission_cache == 2 ? "load" : g_common.mission_cache == 1 ? "full" : "quick",1)) return false;
     if (setenv("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0",1) ||
         setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
         setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
@@ -2112,7 +2171,17 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     const auto caption = std::string(single_title ? kGames[selected].title : "Armored Core") + " - Launcher";
-    SDL_Window* win = SDL_CreateWindow(caption.c_str(), 1180, 800,
+    // Keep the Set Up footer and title reachable on a 720p desktop. Fit
+    // each axis independently so a short display still gets a wide form.
+    int initial_width = 1180, initial_height = 800;
+    const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    SDL_Rect usable{};
+    if (display && (SDL_GetDisplayUsableBounds(display, &usable) ||
+                    SDL_GetDisplayBounds(display, &usable))) {
+        if (usable.w > 32) initial_width = std::min(initial_width, usable.w - 32);
+        if (usable.h > 64) initial_height = std::min(initial_height, usable.h - 64);
+    }
+    SDL_Window* win = SDL_CreateWindow(caption.c_str(), initial_width, initial_height,
                                        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     SDL_GLContext gl = win ? SDL_GL_CreateContext(win) : nullptr;
     if (!win || !gl) {

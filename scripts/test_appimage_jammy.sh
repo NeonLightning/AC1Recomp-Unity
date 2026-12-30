@@ -31,7 +31,7 @@ if [[ $FORMAT == tar ]]; then
     programs=("$entry" runtime/{AC1,ArmoredCoreProjectPhantasma,ArmoredCoreMasterOfArena})
 else
     update=$(/image --appimage-updateinformation)
-    test "$update" = 'gh-releases-zsync|NeonLightning|AC1Recomp|latest|AC1Recomp-*-x86_64.AppImage.zsync'
+    test "$update" = 'gh-releases-zsync|NeonLightning|AC1Recomp-Unity|latest|AC1Recomp-*-x86_64.AppImage.zsync'
     offset=$(/image --appimage-offset)
     unsquashfs -lln -offset "$offset" /image AppRun | awk '
         $NF=="squashfs-root" && $1=="drwxr-xr-x" {root=1}

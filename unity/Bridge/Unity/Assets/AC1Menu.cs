@@ -14,16 +14,17 @@ sealed class AC1Menu : IDisposable
     string cacheState;
     long lastStamp;
     int windowW, windowH;
-    GUIStyle counterStyle, cacheTitle, cacheDetail;
+    GUIStyle counterStyle, cacheWarning;
+    Rect counterBox;
     int visibleFrame=-1, cacheHeight;
     bool menuVisible;
     long cacheStamp;
-    Rect counterBox;
-    bool counterShown;
+    readonly GUIContent compileFailed=new GUIContent("Cache build failed  /  See log");
+    readonly GUIContent compileIncomplete=new GUIContent("Cache build incomplete  /  See log");
     readonly GUIContent counter=new GUIContent();
     readonly Mesh mesh=new Mesh { name="Pause menu" };
     readonly Material material=new Material(Resources.Load<Shader>("AC1Menu"));
-    Texture2D atlas;
+    Texture2D atlas, cacheIcon;
     byte[] bytes;
     int serial;
     const int Limit=120000, Stride=36;
@@ -32,6 +33,7 @@ sealed class AC1Menu : IDisposable
         draw=Path.Combine(dir,"draw");
         fps=Path.Combine(dir,"fps");
         cache=Path.Combine(dir,"cache");
+        cacheIcon=CreateCacheIcon();
         mesh.MarkDynamic();
         mesh.SetVertexBufferParams(Limit,
             new VertexAttributeDescriptor(VertexAttribute.Position,VertexAttributeFormat.Float32,2),
@@ -76,7 +78,6 @@ sealed class AC1Menu : IDisposable
                 if (!File.Exists(fps)) {
                     counter.text=null;
                     lastStamp=0;
-                    counterShown=false;
                     if (Performance != null) { Performance.Dispose(); Performance=null; }
                     return;
                 }
@@ -95,16 +96,18 @@ sealed class AC1Menu : IDisposable
                     };
                     counterStyle.normal.textColor=Color.white;
                     counterStyle.fontSize=Mathf.Clamp(windowH/58,13,32);
-                    while(counterStyle.fontSize>9 && counterStyle.CalcSize(counter).x>windowW-32)
+                    Vector2 size=counterStyle.CalcSize(counter);
+                    while (counterStyle.fontSize>9 && size.x>windowW-32) {
                         --counterStyle.fontSize;
+                        size=counterStyle.CalcSize(counter);
+                    }
+                    float width=Mathf.Ceil(size.x);
+                    counterBox=new Rect(windowW-width-24,8,width+16,Mathf.Ceil(size.y)+6);
                 }
             } catch(IOException) { return; }
         }
-        if (string.IsNullOrEmpty(counter.text) || Visible) { counterShown=false; return; }
-        Vector2 size=counterStyle.CalcSize(counter);
-        Rect box=new Rect(Screen.width-Mathf.Ceil(size.x)-24,8,Mathf.Ceil(size.x)+16,Mathf.Ceil(size.y)+6);
-        counterBox=box;
-        counterShown=true;
+        if (string.IsNullOrEmpty(counter.text) || Visible) return;
+        Rect box=counterBox;
         var old=GUI.color;
         GUI.color=new Color(0,0,0,.82f);
         GUI.DrawTexture(box,Texture2D.whiteTexture);
@@ -113,7 +116,47 @@ sealed class AC1Menu : IDisposable
         Performance?.DrawGraph(new Rect(box.x,box.yMax,box.width,48));
         GUI.color=old;
     }
-    public void DrawCacheStatus() {
+    // Draw one rotating texture. Build it once so a cache miss cannot
+    // allocate textures or issue one draw for every tick on the ring.
+    static Texture2D CreateCacheIcon() {
+        const int side=64;
+        var pixels=new Color32[side*side];
+        var amber=new Color(1f,.66f,.20f,1f);
+        var dark=new Color(.025f,.036f,.044f,.76f);
+        for (int y=0;y<side;y++) for (int x=0;x<side;x++) {
+            float dx=x+.5f-side*.5f,dy=y+.5f-side*.5f;
+            float r=Mathf.Sqrt(dx*dx+dy*dy);
+            float angle=(Mathf.Atan2(dy,dx)+Mathf.PI)/(2f*Mathf.PI);
+            float arc=Mathf.Clamp01((.81f-angle)*1.28f);
+            float band=Mathf.Clamp01(4f-Mathf.Abs(r-21f));
+            var color=Color.Lerp(dark,amber,band*arc);
+            color.a*=Mathf.Clamp01(31f-r);
+            pixels[y*side+x]=color;
+        }
+        var icon=new Texture2D(side,side,TextureFormat.RGBA32,true) {
+            name="Background loading", wrapMode=TextureWrapMode.Clamp, filterMode=FilterMode.Trilinear
+        };
+        icon.SetPixels32(pixels);
+        icon.Apply(true,true);
+        return icon;
+    }
+
+    void DrawCacheIcon() {
+        float size=Mathf.Clamp(Mathf.Round(Screen.height/32f),18f,40f);
+        float inset=Mathf.Round(size*.5f);
+        var rect=new Rect(Screen.width-inset-size,Screen.height-inset-size,size,size);
+        var matrix=GUI.matrix;
+        var color=GUI.color;
+        GUI.color=Color.white;
+        GUIUtility.RotateAroundPivot(Mathf.Repeat(Time.unscaledTime*300f,360f),rect.center);
+        GUI.DrawTexture(rect,cacheIcon);
+        GUI.matrix=matrix;
+        GUI.color=color;
+    }
+
+    // Planned work has a dedicated display. Never leave a completion
+    // notification over the HUD for a successful background build.
+    public void DrawCacheStatus(bool loadingScreen) {
         if (cache==null || Event.current.type!=EventType.Repaint || Visible) return;
         if (Time.unscaledTime>=nextCacheRead) {
             nextCacheRead=Time.unscaledTime+.15f;
@@ -123,41 +166,36 @@ sealed class AC1Menu : IDisposable
                 if (stamp!=cacheStamp) {
                     cacheState=File.Exists(cache) ? File.ReadAllText(cache).Trim() : "";
                     cacheStamp=stamp;
-                    cacheUntil=Time.unscaledTime+(cacheState=="failed" || cacheState=="unknown" ? 6f : 4f);
+                    cacheUntil=Time.unscaledTime+6f;
                 }
             } catch(IOException) { }
         }
-        bool building=cacheState=="building", failed=cacheState=="failed", unknown=cacheState=="unknown";
-        if (!building && (Time.unscaledTime>=cacheUntil ||
-            (!failed && !unknown && cacheState!="ready"))) return;
-        string title=building ? "Building overlay cache" : failed ? "Overlay compile failed" : unknown ? "Overlay compile incomplete" : "Overlay cache ready";
-        string detail=building ? "Compiling new overlays  |  up to 2 workers" :
-            failed ? "See logs  |  Gameplay continues" : unknown ? "No compile result received  |  Gameplay continues" : "New overlays are active";
-        const float width=390, height=70;
-        float y=12;
-        if (counterShown) y=Mathf.Max(y,counterBox.yMax+(Performance!=null ? 48f : 0f)+8f);
-        y=Mathf.Min(y,Mathf.Max(12f,Screen.height-height-8f));
-        Rect box=new Rect((Screen.width-width)*.5f,y,width,height);
-        var old=GUI.color;
-        GUI.color=new Color(0,0,0,.88f);
-        GUI.DrawTexture(box,Texture2D.whiteTexture);
-        GUI.color=failed ? new Color(1f,.35f,.2f) : building || unknown ? new Color(1f,.6f,.2f) : new Color(.2f,.9f,.55f);
-        GUI.DrawTexture(new Rect(box.x,box.y,4,box.height),Texture2D.whiteTexture);
-        GUI.color=Color.white;
-        if (cacheTitle==null || cacheHeight!=Screen.height) {
+        if (loadingScreen) return;
+        if (cacheState=="building") {
+            if (cacheIcon) DrawCacheIcon();
+            return;
+        }
+        bool failed=cacheState=="failed";
+        if (Time.unscaledTime>=cacheUntil || (!failed && cacheState!="unknown")) return;
+        if (cacheWarning==null || cacheHeight!=Screen.height) {
             cacheHeight=Screen.height;
-            cacheTitle=new GUIStyle(GUI.skin.label) {
-                fontSize=Mathf.Clamp(cacheHeight/45,14,24),fontStyle=FontStyle.Bold,alignment=TextAnchor.MiddleLeft
-            };
-            cacheDetail=new GUIStyle(GUI.skin.label) {
-                fontSize=Mathf.Clamp(cacheHeight/60,11,18),alignment=TextAnchor.MiddleLeft
+            cacheWarning=new GUIStyle(GUI.skin.label) {
+                fontSize=Mathf.Clamp(cacheHeight/58,12,19),alignment=TextAnchor.MiddleCenter,
+                wordWrap=false,clipping=TextClipping.Clip
             };
         }
-        GUI.Label(new Rect(box.x+16,box.y+7,box.width-32,25),title,cacheTitle);
-        GUI.Label(new Rect(box.x+16,box.y+34,box.width-32,20),detail,cacheDetail);
-        GUI.color=failed ? new Color(1f,.35f,.2f) : building || unknown ? new Color(1f,.6f,.2f) : new Color(.2f,.9f,.55f);
-        float progress=building ? Mathf.PingPong(Time.unscaledTime*180,box.width-32) : box.width-32;
-        GUI.DrawTexture(new Rect(box.x+16,box.yMax-9,progress,3),Texture2D.whiteTexture);
+        var text=failed ? compileFailed : compileIncomplete;
+        var size=cacheWarning.CalcSize(text);
+        float w=Mathf.Min(Mathf.Ceil(size.x)+18,Mathf.Max(1,Screen.width-24));
+        float h=Mathf.Ceil(size.y)+6;
+        var box=new Rect(Screen.width-w-12,Screen.height-h-12,w,h);
+        var old=GUI.color;
+        GUI.color=new Color(0,0,0,.84f);
+        GUI.DrawTexture(box,Texture2D.whiteTexture);
+        GUI.color=failed ? new Color(1f,.35f,.2f) : new Color(1f,.6f,.2f);
+        GUI.DrawTexture(new Rect(box.x,box.y,3,h),Texture2D.whiteTexture);
+        GUI.color=Color.white;
+        GUI.Label(box,text,cacheWarning);
         GUI.color=old;
     }
     public void Draw() {
@@ -196,6 +234,7 @@ sealed class AC1Menu : IDisposable
         Performance?.Dispose();
         UnityEngine.Object.Destroy(mesh);
         UnityEngine.Object.Destroy(atlas);
+        UnityEngine.Object.Destroy(cacheIcon);
         UnityEngine.Object.Destroy(material);
         if(draw!=null) try {
             foreach(string name in new[]{"draw","next","atlas","fps","fps.new","cache","cache.new"}) File.Delete(Path.Combine(dir,name));

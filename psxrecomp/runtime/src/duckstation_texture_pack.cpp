@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -145,7 +146,7 @@ uint64_t palette_hash(const HdTextureDrawQuery& q, unsigned first, unsigned last
     return duck_texture_hash_words_le(q.vram + q.clut_y * 1024 + q.clut_x, count);
 }
 
-struct Entry { DuckTextureKey key{}; std::string path; bool ambiguous = false; };
+struct Entry { DuckTextureKey key{}; std::string path; bool ambiguous = false; bool traced = false; };
 struct Observation {
     Rect used{}; /* Original source-space native words. */
     std::array<uint16_t,256> palette{};
@@ -168,6 +169,37 @@ struct Source {
 struct Upload { std::shared_ptr<Source> source; Rect active{}; unsigned splits = 0; };
 struct PageSource { std::shared_ptr<Source> source; uint8_t depth = 0; uint16_t clut_x = 0, clut_y = 0; };
 struct CopyUpdate { Rect original, active; unsigned splits; };
+// VRAM is 1024 by 512 words. An empty 32x32 tile proves the draw cannot
+// invalidate a resident source, palette or lookup. A set bit only asks the
+// exact overlap test below. Dropped cache entries may leave extra bits.
+struct TrackedTiles {
+    std::array<uint32_t,16> rows{};
+    bool current = false;
+
+    static uint32_t columns(Rect r) {
+        return (UINT32_MAX << (r.x / 32)) & (UINT32_MAX >> (31 - (r.x + r.w - 1) / 32));
+    }
+    void add(Rect r) {
+        if (!valid_rect(r)) return;
+        const uint32_t mask = columns(r);
+        for (unsigned y = r.y / 32; y <= (r.y + r.h - 1) / 32; ++y) rows[y] |= mask;
+    }
+    bool touches(Rect r) const {
+        if (!r.w || !r.h) return false;
+        const uint32_t mask = columns(r);
+        for (unsigned y = r.y / 32; y <= (r.y + r.h - 1) / 32; ++y)
+            if (rows[y] & mask) return true;
+        return false;
+    }
+};
+
+Rect match_page(const HdTextureDrawQuery& q) {
+    return {q.page_x,q.page_y,256 / expansion(q.depth),256};
+}
+Rect match_clut(const HdTextureDrawQuery& q) {
+    return {q.clut_x,q.clut_y,std::min(q.depth == 0 ? 16u : 256u,1024u-q.clut_x),1};
+}
+
 struct RectHash { Rect rect; uint64_t hash; const uint16_t* vram; };
 struct PageGroup {
     Rect texels;
@@ -177,6 +209,75 @@ struct MatchCache {
     HdTextureDrawQuery query;
     int st, status;
     std::vector<DuckTextureMatch> results;
+    uint16_t next = 0;
+};
+
+// Index the same 256 FIFO entries. The bucket selects candidates only.
+// Each link is a one-based slot number, so vector growth keeps it valid.
+class MatchTable {
+    static constexpr unsigned capacity = 256;
+    std::array<uint16_t,512> heads{};
+    std::vector<MatchCache> entries;
+    unsigned oldest = 0;
+
+    static unsigned bucket(const HdTextureDrawQuery& q, int st) {
+        uint32_t uv = q.u_first | uint32_t(q.u_last) << 8 | uint32_t(q.v_first) << 16 | uint32_t(q.v_last) << 24;
+        uint32_t page = q.page_x | uint32_t(q.page_y) << 10 | uint32_t(q.depth) << 20 | uint32_t(st != 0) << 22;
+        uint32_t palette = q.clut_x | uint32_t(q.clut_y) << 16;
+        return ((uv ^ (page * 0x85ebca6bu) ^ (palette * 0xc2b2ae35u)) * 0x9e3779b1u) >> 23;
+    }
+    void link(unsigned i) {
+        auto& c = entries[i];
+        auto& head = heads[bucket(c.query,c.st)];
+        c.next = head;
+        head = uint16_t(i+1);
+    }
+
+public:
+    auto begin() const { return entries.begin(); }
+    auto end() const { return entries.end(); }
+    void clear() {
+        if (entries.empty()) return;
+        entries.clear();
+        heads.fill(0);
+        oldest = 0;
+    }
+    const MatchCache* find(const HdTextureDrawQuery& q, int st) const {
+        for (uint16_t id = heads[bucket(q,st)]; id; id = entries[id-1].next) {
+            const auto& c = entries[id-1];
+            const auto& a = c.query;
+            if (c.st == (st != 0) && a.vram == q.vram && a.page_x == q.page_x && a.page_y == q.page_y &&
+                a.depth == q.depth && a.clut_x == q.clut_x && a.clut_y == q.clut_y &&
+                a.u_first == q.u_first && a.u_last == q.u_last && a.v_first == q.v_first && a.v_last == q.v_last)
+                return &c;
+        }
+        return nullptr;
+    }
+    const MatchCache& insert(MatchCache value) {
+        unsigned i = unsigned(entries.size());
+        if (i < capacity) {
+            entries.push_back(std::move(value));
+        } else {
+            i = oldest;
+            auto& old = entries[i];
+            auto* id = &heads[bucket(old.query,old.st)];
+            while (*id != i+1) id = &entries[*id-1].next;
+            *id = old.next;
+            old = std::move(value);
+            oldest = (oldest+1) % capacity;
+        }
+        link(i);
+        return entries[i];
+    }
+    template<class Predicate> void erase_if(Predicate remove) {
+        if (std::none_of(begin(),end(),remove)) return;
+        // Only an actual invalidation needs to compact the circular FIFO.
+        std::rotate(entries.begin(),entries.begin()+oldest,entries.end());
+        entries.erase(std::remove_if(entries.begin(),entries.end(),remove),entries.end());
+        oldest = 0;
+        heads.fill(0);
+        for (unsigned i = 0; i < entries.size(); ++i) link(i);
+    }
 };
 using Image = DecodedTextureImage;
 struct Lease { std::shared_ptr<Image> image; };
@@ -342,6 +443,7 @@ void worker_main(Worker* w) {
 } // namespace
 
 struct DuckTexturePack {
+    const bool scan = std::getenv("AC1_RUNTIME_SCAN") != nullptr;
     std::string root, diagnostic;
     mutable std::string reported_diagnostic;
     fs::path replacements, dumps;
@@ -349,14 +451,16 @@ struct DuckTexturePack {
     std::array<std::unordered_map<uint64_t, std::vector<size_t>>, 3> uploads_by_hash;
     std::array<std::unordered_map<uint64_t, PageGroup>, 3> page_groups;
     std::unordered_map<std::string, size_t> by_name;
+    std::unordered_map<uint64_t, uint64_t> warm_pages;
     std::vector<Upload> uploads;
     std::vector<PageSource> pages;
     std::deque<std::shared_ptr<Source>> sources;
     std::vector<CopyUpdate> copy_updates;
     Rect copy_destination{};
     bool copy_pending = false;
+    TrackedTiles tiles;
     std::vector<RectHash> rect_cache;
-    std::vector<MatchCache> match_cache;
+    MatchTable match_cache;
     std::shared_ptr<DumpHistory> dump_history = std::make_shared<DumpHistory>();
     DuckTextureConfig config{0,0,0,16,16,128,128,0,0,0,1,0,1,0,0};
     size_t snapshot_bytes = 0, palette_records = 0;
@@ -377,6 +481,16 @@ void note(DuckTexturePack& p, const std::string& s) {
     ++p.ignored;
     if (p.diagnostic.size() < 2048) p.diagnostic += (p.diagnostic.empty() ? "" : "; ") + s;
 }
+// The name hash is only a warm-up hint for an immutable, installed entry.
+// Resolve collisions conservatively and never start a decode from this path.
+static uint64_t page_name(const fs::path& path,const fs::path& root) {
+    if (path.parent_path()!=root) return 0;
+    const auto name=psx_path::utf8(path.filename());
+    if (name.size()>255 || name.compare(0,8,"texpage-")) return 0;
+    uint64_t h=14695981039346656037ull;
+    for (unsigned char c:name) h=(h^c)*1099511628211ull;
+    return h;
+}
 void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& path) {
     const std::string name = stem(key);
     auto previous = p.by_name.find(name);
@@ -396,14 +510,17 @@ void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& pa
         group.hashes[key.source_hash].push_back(p.entries.size());
     }
     p.entries.push_back({key, psx_path::utf8(path), false});
+    if (const auto tag=page_name(path,p.replacements)) {
+        const auto added=p.warm_pages.emplace(tag,p.entries.size());
+        if (!added.second) added.first->second=0;
+    }
 }
-uint64_t cached_hash(DuckTexturePack& p, const HdTextureDrawQuery& q, Rect r) {
-    for (const auto& saved : p.rect_cache)
-        if (saved.vram == q.vram && saved.rect.x == r.x && saved.rect.y == r.y && saved.rect.w == r.w && saved.rect.h == r.h) return saved.hash;
+uint64_t cache_new_rect(DuckTexturePack& p, const HdTextureDrawQuery& q, Rect r) {
     const uint64_t value = duck_texture_hash_rect(q.vram, q.vram_word_count, r.x, r.y, r.w, r.h);
     if (p.rect_cache_limit) {
         if (p.rect_cache.size() >= p.rect_cache_limit) p.rect_cache.erase(p.rect_cache.begin());
         p.rect_cache.push_back({r, value, q.vram});
+        p.tiles.add(r);
     }
     return value;
 }
@@ -626,6 +743,8 @@ std::shared_ptr<Source> capture_source(DuckTexturePack& p, Rect rect, const uint
         p.snapshot_bytes -= victim->words.size()*sizeof(uint16_t); p.sources.pop_front();
         p.match_cache.clear();
     }
+    // Source rectangles also cover every split from an upload or copy.
+    p.tiles.add(rect);
     auto source = std::make_shared<Source>(); source->rect = rect; source->kind = kind; source->dump_owner = &p;
     source->words.resize(size_t(rect.w)*rect.h);
     for (unsigned y = 0; y < rect.h; ++y)
@@ -664,6 +783,8 @@ bool record_usage(DuckTexturePack& p, Source& source, Rect global, const HdTextu
         }
     }
     if (p.palette_records >= kMaxPaletteRecords) { p.lifecycle_error = "palette record budget exhausted"; return false; }
+    if (source.kind == DUCK_TEXTURE_PAGE && current.depth < 2)
+        p.tiles.add({current.clut_x,current.clut_y,current.palette_size,1});
     source.records.push_back(std::move(current)); ++p.palette_records;
     source.dump_dirty = true;
     return true;
@@ -831,6 +952,22 @@ void duck_texture_pack_invalidate(DuckTexturePack* p, uint16_t x, uint16_t y, ui
     const unsigned w0 = std::min(unsigned(w), 1024 - px), h0 = std::min(unsigned(h), 512 - py);
     const std::array<Rect, 4> regions{{{px,py,w0,h0},{0,py,unsigned(w)-w0,h0},
                                     {px,0,w0,unsigned(h)-h0},{0,0,unsigned(w)-w0,unsigned(h)-h0}}};
+    if (!p->tiles.current) {
+        p->tiles.rows.fill(0);
+        for (const auto& u : p->uploads) p->tiles.add(u.active);
+        for (const auto& page : p->pages) {
+            p->tiles.add(page.source->rect);
+            for (const auto& rec : page.source->records)
+                if (rec.depth < 2) p->tiles.add({rec.clut_x,rec.clut_y,rec.palette_size,1});
+        }
+        for (const auto& v : p->rect_cache) p->tiles.add(v.rect);
+        for (const auto& c : p->match_cache) {
+            p->tiles.add(match_page(c.query));
+            if (c.query.depth < 2) p->tiles.add(match_clut(c.query));
+        }
+        p->tiles.current = true;
+    }
+    if (std::none_of(regions.begin(),regions.end(),[&](Rect r) { return p->tiles.touches(r); })) return;
     /* Under HD authority every native draw lands here, almost always on the
      * frame buffer, which no tracked texture overlaps: leave without touching
      * (or allocating) anything when no residency or cache entry intersects. */
@@ -849,11 +986,10 @@ void duck_texture_pack_invalidate(DuckTexturePack* p, uint16_t x, uint16_t y, ui
     if (!hit) for (const auto& v : p->rect_cache) if (touches(v.rect)) { hit = true; break; }
     if (!hit) for (const auto& c : p->match_cache) {
         const auto& q = c.query;
-        const Rect page{q.page_x,q.page_y,256 / expansion(q.depth),256};
-        const Rect clut{q.clut_x,q.clut_y,std::min(q.depth == 0 ? 16u : 256u,1024u-q.clut_x),1};
-        if (touches(page) || (q.depth < 2 && touches(clut))) { hit = true; break; }
+        if (touches(match_page(q)) || (q.depth < 2 && touches(match_clut(q)))) { hit = true; break; }
     }
     if (!hit) return;
+    p->tiles.current = false;
     ++p->revision;
     bool released = false;   /* a residency record dropped or split */
     for (const auto& r : regions) if (r.w && r.h) {
@@ -891,12 +1027,10 @@ void duck_texture_pack_invalidate(DuckTexturePack* p, uint16_t x, uint16_t y, ui
         }),p->pages.end());
         released = released || p->pages.size() != pages_before;
         p->rect_cache.erase(std::remove_if(p->rect_cache.begin(), p->rect_cache.end(), [&](const RectHash& v){ return intersects(v.rect,r); }), p->rect_cache.end());
-        p->match_cache.erase(std::remove_if(p->match_cache.begin(), p->match_cache.end(), [&](const MatchCache& c) {
+        p->match_cache.erase_if([&](const MatchCache& c) {
             const auto& q = c.query;
-            const Rect page{q.page_x,q.page_y,256 / expansion(q.depth),256};
-            const Rect clut{q.clut_x,q.clut_y,std::min(q.depth == 0 ? 16u : 256u,1024u-q.clut_x),1};
-            return intersects(page,r) || (q.depth < 2 && intersects(clut,r));
-        }), p->match_cache.end());
+            return intersects(match_page(q),r) || (q.depth < 2 && intersects(match_clut(q),r));
+        });
     }
     /* Only a dropped record can leave a source unreferenced. */
     if (released) retire_unused(*p);
@@ -912,6 +1046,7 @@ void duck_texture_pack_reset_tracking(DuckTexturePack* p) {
     p->uploads.clear(); p->pages.clear(); p->copy_updates.clear(); p->copy_pending = false;
     if (flushed) { p->sources.clear(); p->snapshot_bytes = 0; p->palette_records = 0; }
     p->rect_cache.clear(); p->match_cache.clear(); ++p->revision;
+    p->tiles = {};
 }
 int duck_texture_pack_copy_tracking(DuckTexturePack* destination, const DuckTexturePack* source) {
     if (!destination || !source) return 0;
@@ -941,6 +1076,7 @@ int duck_texture_pack_copy_tracking(DuckTexturePack* destination, const DuckText
         destination->copy_updates.clear(); destination->copy_pending = false;
         destination->rect_cache.clear();
         destination->match_cache.clear();
+        destination->tiles.current = false;
         ++destination->revision;
         return 1;
     } catch (...) { return 0; }
@@ -1024,6 +1160,17 @@ int duck_texture_pack_match_draw(DuckTexturePack* p, const HdTextureDrawQuery* q
     if (winner == size_t(-1)) return HD_TEXTURE_LOOKUP_NONE;
     *out = parts[winner]; return HD_TEXTURE_LOOKUP_FOUND;
 }
+// The returned numeric IDs are usable only in this pack generation.
+uint64_t duck_texture_pack_pinned_page(DuckTexturePack* p,uint64_t key) {
+    if (!p || !key) return 0;
+    const auto page=p->warm_pages.find(key);
+    if (page==p->warm_pages.end() || !page->second || p->entries[page->second-1].ambiguous) return 0;
+    auto& w=p->worker;
+    std::lock_guard<std::mutex> lock(w.mutex);
+    const auto it=w.decoded.find(page->second);
+    return it!=w.decoded.end() && it->second.pinned && it->second.image &&
+           it->second.status==DecodeStatus::Ready ? page->second : 0;
+}
 int duck_texture_pack_uniform_scale(DuckTexturePack* p, const DuckTextureMatch* parts, size_t count) {
     if (!p || !parts || !count) return 0;
     auto& w = p->worker;
@@ -1047,14 +1194,11 @@ int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* 
     if (!p || !q || !out_count || (!output && capacity)) return HD_TEXTURE_LOOKUP_ERROR;
     Rect wanted{}; if (!query_rect(q, wanted)) return HD_TEXTURE_LOOKUP_NONE;
     try {
-        for (const auto& c : p->match_cache) {
-            const auto& a = c.query;
-            if (c.st == (st != 0) && a.vram == q->vram && a.page_x == q->page_x && a.page_y == q->page_y &&
-                a.depth == q->depth && a.clut_x == q->clut_x && a.clut_y == q->clut_y &&
-                a.u_first == q->u_first && a.u_last == q->u_last && a.v_first == q->v_first && a.v_last == q->v_last) {
-                if (c.results.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;
-                std::copy(c.results.begin(),c.results.end(),output); *out_count = c.results.size(); return c.status;
-            }
+        if (const auto* c = p->match_cache.find(*q,st)) {
+            if (c->results.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;
+            std::copy(c->results.begin(),c->results.end(),output);
+            *out_count = c->results.size();
+            return c->status;
         }
         const unsigned ppw = expansion(q->depth);
         std::vector<DuckTextureMatch> candidates;
@@ -1096,12 +1240,14 @@ int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* 
             const auto& group = item.second; const auto& r = group.texels;
             Rect rect{q->page_x+r.x/ppw,q->page_y+r.y,r.w/ppw,r.h};
             if (!intersects(rect,wanted)) continue;
-            const bool cached = std::any_of(p->rect_cache.begin(),p->rect_cache.end(),[&](const RectHash& c) {
+            const auto cached = std::find_if(p->rect_cache.begin(),p->rect_cache.end(),[&](const RectHash& c) {
                 return c.vram == q->vram && c.rect.x == rect.x && c.rect.y == rect.y && c.rect.w == rect.w && c.rect.h == rect.h;
             });
-            if (!cached) hashed_bytes += size_t(rect.w) * rect.h * 2;
+            const bool missing = cached == p->rect_cache.end();
+            if (missing) hashed_bytes += size_t(rect.w) * rect.h * 2;
             if (++groups_checked > 4096 || hashed_bytes > 4u*1024u*1024u) { over_budget = true; break; }
-            const auto found = group.hashes.find(cached_hash(*p,*q,rect));
+            const uint64_t hash = missing ? cache_new_rect(*p,*q,rect) : cached->hash;
+            const auto found = group.hashes.find(hash);
             if (found != group.hashes.end()) for (const size_t index : found->second) {
                 if (++checked > 4096) { over_budget = true; break; }
                 consider(index,r.x,r.y,rect);
@@ -1138,10 +1284,12 @@ int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* 
             if (a.clip_v != b.clip_v) return a.clip_v < b.clip_v;
             return a.clip_u < b.clip_u;
         });
-        if (p->match_cache.size() >= 256) p->match_cache.erase(p->match_cache.begin());
-        p->match_cache.push_back({*q,st != 0,status,parts});
-        if (parts.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;
-        std::copy(parts.begin(),parts.end(),output); *out_count = parts.size();
+        const auto& match = p->match_cache.insert({*q,st != 0,status,std::move(parts)});
+        p->tiles.add(match_page(*q));
+        if (q->depth < 2) p->tiles.add(match_clut(*q));
+        if (match.results.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;
+        std::copy(match.results.begin(),match.results.end(),output);
+        *out_count = match.results.size();
         return status;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
@@ -1155,6 +1303,14 @@ int duck_texture_pack_request_decode(DuckTexturePack* p, uint64_t id) {
     try {
         Worker& w = p->worker; std::lock_guard<std::mutex> lock(w.mutex);
         auto it = w.decoded.find(id);
+        if (p->scan && !p->entries[id-1].traced) {
+            auto& entry = p->entries[id-1];
+            entry.traced = true;
+            const auto rel = fs::u8path(entry.path).lexically_relative(p->replacements).generic_u8string();
+            std::fprintf(stdout, "SCAN_TEXTURE %s %s\n",
+                it != w.decoded.end() && it->second.status == DecodeStatus::Ready ? "resident" : "demand",
+                reinterpret_cast<const char*>(rel.c_str()));
+        }
         if (it != w.decoded.end()) {
             it->second.use = ++w.tick;
             return it->second.status == DecodeStatus::Ready ? HD_TEXTURE_LOOKUP_FOUND :
@@ -1214,7 +1370,28 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
         std::vector<std::shared_ptr<Image>> images(ids.size());
         std::vector<unsigned char> status(ids.size(), tp::kPending);
         tp::Budget budget(max_bytes - r.bytes);
-        r.worker_errors = static_cast<int>(tp::run(ids.size(), max_threads, [&](size_t k) {
+        // Names are lookup keys only. Never open a path supplied by the list.
+        size_t priority = 0;
+        const auto plan = fs::u8path(p->root) / "precache.txt";
+        std::error_code plan_error;
+        if (fs::is_regular_file(plan, plan_error) && fs::file_size(plan, plan_error) <= 1024*1024) {
+            std::ifstream list(plan);
+            std::unordered_map<std::string,size_t> ranks;
+            std::string line;
+            while (ranks.size() < 4096 && std::getline(list,line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (!line.empty()) ranks.emplace(line,ranks.size());
+            }
+            std::vector<size_t> rank(p->entries.size(), ranks.size());
+            for (auto id : ids) {
+                auto name = fs::u8path(p->entries[id-1].path).lexically_relative(p->replacements).generic_u8string();
+                auto it = ranks.find(reinterpret_cast<const char*>(name.c_str()));
+                if (it != ranks.end()) { rank[id-1] = it->second; ++priority; }
+            }
+            std::stable_sort(ids.begin(), ids.end(), [&](auto a, auto b){return rank[a-1]<rank[b-1];});
+            if (priority) std::fprintf(stdout, "psxrecomp: precache priority: %zu matched images\n", priority);
+        }
+        auto decode = [&](size_t k) {
             status[k] = tp::kFailed;
             const std::string& path = p->entries[ids[k] - 1].path;
             std::ifstream input(fs::u8path(path), std::ios::binary | std::ios::ate);
@@ -1244,7 +1421,11 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             images[k] = std::move(image);
             reservation.keep = true;
             status[k] = tp::kLoaded;
-        }));
+        };
+        // Finish the observed working set before other workers claim its budget.
+        if (priority) r.worker_errors = static_cast<int>(tp::run(priority,max_threads,decode));
+        if (priority < ids.size()) r.worker_errors += static_cast<int>(
+            tp::run(ids.size()-priority,max_threads,[&](size_t k){decode(k+priority);}));
         std::lock_guard<std::mutex> lock(w.mutex);
         for (size_t k = 0; k < ids.size(); ++k) {
             if (status[k] == tp::kOverBudget) { ++r.over_budget; continue; }

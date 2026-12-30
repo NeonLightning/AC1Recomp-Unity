@@ -1,6 +1,7 @@
 """Offline checks for the packaged RecompLauncher profile and adapter."""
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import subprocess
@@ -50,6 +51,23 @@ class ManagedLaunch(unittest.TestCase):
         sdk.mkdir(parents=True)
         result = subprocess.check_output(['sh', self.root / 'AppRun'], env=env, text=True)
         self.assertEqual(result.splitlines(), [str(self.data), str(sdk)])
+
+    def test_focused_inputs_reach_the_writable_setup_project(self):
+        from setup_release import MISSION_INPUTS
+        from precompile_cache import combat_keys
+        self.assertEqual(set(MISSION_INPUTS),{
+            "scripts/ac1_overlay_plan.json","scripts/precompile_cache.py","scripts/ac1_combat.txt",
+            "scripts/pp_compiler.py","scripts/pp_overlay_plan.json",
+            "scripts/moa_compiler.py","scripts/moa_overlay_plan.json"})
+        index={name:adapter.digest(ROOT/name) for name in MISSION_INPUTS}
+        with patch.object(adapter,"INSTALL",ROOT):
+            adapter.stage(self.data,index)
+            focus=self.data/"scripts/ac1_combat.txt"
+            self.assertEqual(combat_keys(focus),combat_keys())
+            focus.write_bytes(b"obsolete")
+            adapter.stage(self.data,index)
+            self.assertEqual(combat_keys(focus),combat_keys())
+            self.assertEqual({name:adapter.digest(self.data/name) for name in MISSION_INPUTS},index)
 
     def test_pack(self):
         self.assertEqual(PROFILE['repo'], 'NeonLightning/AC1Recomp-Unity')
@@ -112,7 +130,26 @@ class ManagedLaunch(unittest.TestCase):
                 self.assertIn(path, call.args[0])
                 self.assertIn(self.data / 'saves', call.args[0])
                 self.assertIn('--no-launcher', call.args[0])
+                for choice, value in [('on','1'), ('off','0')]:
+                    with patch.dict(os.environ, AC1_LOCK_30FPS='0' if value=='1' else '1'):
+                        status, launch = self.play(*game['args'], '--lock-30fps='+choice)
+                        self.assertEqual(status, 0)
+                        self.assertIn('--no-launcher', launch.args[0])
+                        self.assertEqual(os.environ['AC1_LOCK_30FPS'], value)
         self.assertEqual(set(ready), set(adapter.TITLES))
+
+    def test_display_cap(self):
+        [cap] = [row for row in PROFILE['settings'] if row['id'] == 'lock_30fps']
+        self.assertEqual((cap['group'],cap['in']), ('Display','args'))
+        self.assertEqual([c['args'] for c in cap['choices']],
+                         [['--lock-30fps=on'], ['--lock-30fps=off']])
+
+    def test_dynamic_frame_skip(self):
+        key = 'video.dynamic_frame_skip'
+        [switch] = [row for row in PROFILE['settings'] if row['id'] == 'dynamic_frame_skip']
+        self.assertEqual(switch['group'], 'Display')
+        self.assertEqual(switch['defaults'], {key: 'false'})
+        self.assertEqual([c['set'] for c in switch['choices']], [{key: 'false'}, {key: 'true'}])
 
     def test_settings(self):
         # A managed choice must parse as a TOML literal or be accepted by
@@ -127,6 +164,39 @@ class ManagedLaunch(unittest.TestCase):
                     else:
                         for key, value in choice['set'].items():
                             tomllib.loads(f'{key} = {value}')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux SDK')
+    def test_change_cache_mode_without_regenerating_game(self):
+        helper = self.data / 'scripts/precompile_cache.py'
+        helper.parent.mkdir(parents=True)
+        helper.touch()
+        with patch.dict(os.environ, AC1_PRECACHE='1', PSX_OVERLAY_BACKEND='auto'), \
+                patch.object(adapter, 'run') as run:
+            adapter.refresh_mission_mode(self.data, 'armored-core', {}, None)
+            adapter.refresh_mission_mode(self.data, 'unmapped', {}, 'load')
+            run.assert_not_called()
+            for mode in ('combat', 'load', 'full', 'quick'):
+                for title in ('armored-core','project-phantasma','master-of-arena'):
+                    adapter.refresh_mission_mode(self.data, title, {}, mode)
+                    run.assert_called_once_with(helper, '--project-root', self.data, '--runtime-dir',
+                                                self.data, '--game', title, '--scope', 'mapped', '--mode', mode)
+                    run.reset_mock()
+
+    def test_compiled_cache_identity_matches_each_game_manifest(self):
+        # Disc executables have a dot in their filename. Cache directories use
+        # the manifest's game ID, shared by both Master of Arena discs.
+        launcher = (ROOT / 'launcher/main.cpp').read_text(encoding='utf-8')
+        table = launcher.split('static const GameDef kGames[] = {', 1)[1].split('};', 1)[0]
+        rows = re.findall(r'\{\s*"([^"]+)"(?:,\s*"[^"]*"){3},\s*"([^"]+)"\s*\}', table)
+        self.assertEqual(len(rows), len(adapter.TITLES))
+        self.assertEqual(set(dict(rows)), set(adapter.TITLES))
+        for title, overlay_id in rows:
+            with self.subTest(title=title):
+                folder = ROOT / 'games' / title
+                serial = tomllib.loads((folder / 'game.toml').read_text(encoding='utf-8'))['game']['id']
+                self.assertEqual(overlay_id, serial)
+                setup = (folder / 'codegen_setup.c').read_text(encoding='utf-8')
+                self.assertEqual(re.findall(r'^\s*\.game_id\s*=\s*"([^"]+)"', setup, re.M), [serial])
 
     def test_wrong_input(self):
         for row in PROFILE['inputs']:

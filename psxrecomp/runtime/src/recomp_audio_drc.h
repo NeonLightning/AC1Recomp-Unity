@@ -67,7 +67,7 @@ typedef struct rab_bridge {
     int    half;            /* taps/2                                          */
     float *coeffs;          /* phases*taps, DC-normalized per phase            */
     float *ring;            /* cap_frames*channels, interleaved float          */
-    int64_t cap;            /* ring capacity in frames                         */
+    int64_t cap;            /* storage incl. history                           */
 
     /* SPSC stream position */
     uint64_t in_count;      /* frames ever pushed (monotonic)                  */
@@ -90,6 +90,12 @@ typedef struct rab_bridge {
     int resume_left, resume_total;
     rab_stats stats;
 } rab_bridge;
+
+/* Storage for the filter history does not increase playable headroom.
+ * The pre-write limit retains the original one-frame wrap margin. */
+static inline int64_t rab_push_limit_frames(const rab_bridge *b) {
+    return b->cap - b->half;
+}
 
 /* Fill a config with the locked-in ecosystem defaults. You must still set
  * channels, source_rate and host_rate afterwards. */
@@ -215,6 +221,10 @@ int rab_init(rab_bridge *b, const rab_config *cfg) {
     double cap_ms = cfg->ring_ms;
     if (cap_ms < cfg->target_ms + 40.0) cap_ms = cfg->target_ms + 40.0;
     b->cap = (int64_t)(cfg->source_rate * cap_ms / 1000.0) + cfg->taps + 2;
+    /* The oldest unread output still depends on half - 1 prior frames.
+     * At the write limit, the fractional read cursor can leave an entire
+     * logical ring queued. Keep those past taps outside that queue. */
+    b->cap += b->half - 1;
     b->ring = (float *)calloc((size_t)b->cap * cfg->channels, sizeof(float));
     if (!b->ring) { free(b->coeffs); b->coeffs = NULL; return 7; }
 
@@ -250,7 +260,7 @@ void rab_push(rab_bridge *b, const int16_t *in, int frames) {
      * recompute sat under SDL_LockAudioDevice for every SPU sample and
      * correlated with MotK's post-XA FPS cliff. */
     double fill = (double)b->in_count - b->out_pos;
-    const double cap_lim = (double)(b->cap - 1);
+    const double cap_lim = (double)rab_push_limit_frames(b);
     /* One ring-index wrap per frame; the old per-frame 64-bit modulo ran for
      * every pushed sample. */
     uint64_t w = b->in_count % cap;

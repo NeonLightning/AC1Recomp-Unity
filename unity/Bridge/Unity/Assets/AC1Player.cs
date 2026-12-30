@@ -19,10 +19,22 @@ public sealed class AC1Player : MonoBehaviour
     };
     Texture2D screen, previous;
     int movieFilter=-1;
+    static bool CanSaveUnread() {
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+        var title=System.Environment.GetEnvironmentVariable("AC1_TITLE");
+        return (title=="armored-core" || title=="project-phantasma" || title=="master-of-arena") &&
+               System.Environment.GetEnvironmentVariable("AC1_PRESERVE_UNREAD")!="0";
+#else
+        return false;
+#endif
+    }
+    readonly bool saveUnread=CanSaveUnread();
+    readonly bool paceMovies=System.Environment.GetEnvironmentVariable("AC1_PP_MOVIE_GRACE")!="0";
     bool blendReady, blendLogged, mouseCaptured;
     float mouseRemainderX, mouseRemainderY;
     double lastFrameTime, frameInterval, firstDraw;
-    bool BlendFrames => display.Interpolate && !menu.Visible && (geometry==null || !geometry.Visible);
+    AC1Loading mission;
+    bool BlendFrames => display.Interpolate && !mission.Opening && !mission.Visible && !menu.Visible && (geometry==null || !geometry.Visible);
 
     Material present;
     bool filter;
@@ -70,11 +82,13 @@ public sealed class AC1Player : MonoBehaviour
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = new Color32(12,17,24,255);
         camera.depth = 100;
-        Application.targetFrameRate = 60;
+        Application.targetFrameRate = 30;
         var root = Directory.GetParent(Application.dataPath);
         string path=Application.isEditor ? root.Parent.Parent.FullName : root.Parent.FullName;
         display=new AC1Display(path);
         menu=new AC1Menu();
+        mission=new AC1Loading();
+        mission.BeginOpening();
         if (System.Environment.GetEnvironmentVariable("AC1_MESH")=="1") {
             geometry=new AC1Geometry();
             receive=geometry.Receive;
@@ -133,6 +147,8 @@ public sealed class AC1Player : MonoBehaviour
 
     void Update()
     {
+        double begin=Time.realtimeSinceStartupAsDouble;
+        pendingCamera=false;
         if (session.Error!=null && session.Error!=logged) { logged=session.Error; Debug.LogError(logged); }
         if (session.Exited && !Application.isEditor) {
             string signal=System.Environment.GetEnvironmentVariable("AC1_RETURN_FILE");
@@ -209,20 +225,77 @@ public sealed class AC1Player : MonoBehaviour
         session.SetInput(buttons, Mathf.Clamp(x, 0, 959), Mathf.Clamp(y, 0, 539),
             mouse, Application.isFocused ? (int)Mathf.Sign(Input.mouseScrollDelta.y) *
             (Input.mouseScrollDelta.y == 0 ? 0 : 1) : 0, Application.isFocused,aim,dx,dy);
+        // Unity can wait a refresh interval between Update and the camera.
+        // Keep the input send early. Pick the latest completed bank just
+        // before rendering instead of holding an older image across the wait.
+        // If the camera stopped rendering, keep polling the transport
+        // from Update until rendering resumes.
+        if (lastCullFrame==Time.frameCount-1 && hasFrame && direct &&
+            geometry==null && !menu.Visible && !mission.Visible &&
+            (movieFilter<0 ? session.CombatActive :
+                             saveUnread && paceMovies && Application.isFocused) &&
+            session.LoadingState==0) {
+            cameraBegin=begin;
+            pendingCamera=true;
+            return;
+        }
+        ReceiveFrame(begin);
+    }
+
+    int lastCullFrame=-2;
+    bool pendingCamera;
+    double cameraBegin;
+    void OnPreCull() {
+        lastCullFrame=Time.frameCount;
+        if (!pendingCamera) return;
+        pendingCamera=false;
+        ReceiveFrame(cameraBegin);
+    }
+
+    void ReceiveFrame(double begin) {
         float dt=Time.unscaledDeltaTime;
-        bool fresh=session.Take(upload,fallback,receive,hasFrame && dt>=.013f && dt<=.021f);
-        if (hasFrame) menu.Performance?.Sample(session,fresh);
+        double take=AC1Performance.Detail ? Time.realtimeSinceStartupAsDouble : 0;
+        // The worker verifies both bank headers and the live combat flag.
+        // Leave interpolation and frame rates outside this cadence alone.
+        bool keep=saveUnread && hasFrame && display.Lock30 && !display.Interpolate &&
+                  geometry==null && Application.isFocused && !menu.Visible && !mission.Visible &&
+                  session.LoadingState==0;
+        bool moviePace=keep && paceMovies && movieFilter>=0 && dt>=.027f && dt<=.040f;
+        bool combatPace=keep && movieFilter<0 && dt>=.025f && dt<=.042f && session.CombatActive;
+        bool fresh=session.Take(upload,fallback,receive,hasFrame && dt>=.013f && dt<=.021f,
+                                moviePace,combatPace);
+        double taken=AC1Performance.Detail ? Time.realtimeSinceStartupAsDouble : 0;
+        bool scene=geometry!=null && geometry.Visible;
+        bool presentable=hasFrame || scene || (fresh && HasContent());
+        if (mission.Opening) {
+            presentable=mission.UpdateOpening(screen,fresh,!scene && !menu.Visible &&
+                session.Error==null && session.LoadingState==0 && !session.CombatActive,
+                movieFilter>=0,presentable);
+            // No history from the original caption may bleed into the movie.
+            lastFrameTime=0;
+            blendReady=false;
+        }
+        bool wasLoading=mission.Visible;
+        if (mission.Update(session,screen,fresh,!scene && movieFilter<0 &&
+                           !menu.Visible && session.Error==null)) {
+            lastFrameTime=0;
+            blendReady=false;
+        }
+        if (wasLoading && !mission.Visible) menu.Performance?.LoadingEnded();
+        if (hasFrame) menu.Performance?.Sample(session,fresh,begin,take,taken);
         if (fresh) {
             if (logged != session.Transport) { logged = session.Transport; Debug.Log("AC1 frame transport: " + logged); }
             bool mesh=geometry!=null && geometry.Visible;
             if (mesh && movieFilter>=0) SetFrameFormat();
             if (!hasFrame) {
-                if (!mesh && !HasContent()) return;
+                if (!presentable) return;
                 hasFrame=true;
                 Debug.Log("AC1 first frame");
             }
             if (!mesh) {
+                double apply=AC1Performance.Detail ? Time.realtimeSinceStartupAsDouble : 0;
                 screen.Apply(false,false);
+                if (AC1Performance.Detail) menu.Performance?.Applied(screen,apply,movieFilter>=0);
                 lastFrameTime=BlendFrames ? session.FrameArrival : 0;
             } else { blendReady=false; lastFrameTime=0; }
         }
@@ -254,9 +327,40 @@ public sealed class AC1Player : MonoBehaviour
         }
     }
 
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+    // Request the movie variant while the native session is still starting.
+    // Use a short-lived target so no placeholder ever reaches the camera.
+    bool preparedMovie;
+    void PrepareMovie(RenderTexture source)
+    {
+        preparedMovie = true;
+        var title=System.Environment.GetEnvironmentVariable("AC1_TITLE");
+        if (title!="armored-core" && title!="project-phantasma" && title!="master-of-arena") return;
+        var target=RenderTexture.GetTemporary(16,16,0,source.format);
+        var saved=RenderTexture.active;
+        try {
+            var black=Texture2D.blackTexture;
+            present.SetTexture("_Game",black);
+            present.SetTexture("_Bezel",black);
+            present.SetVector("_Fit",Vector4.one);
+            present.EnableKeyword("AC1_MOVIE");
+            Graphics.Blit(source,target,present,0);
+        } finally {
+            present.DisableKeyword("AC1_MOVIE");
+            present.SetTexture("_Game",screen);
+            RenderTexture.active=saved;
+            RenderTexture.ReleaseTemporary(target);
+        }
+    }
+#endif
+
     void OnRenderImage(RenderTexture source, RenderTexture destination)
     {
-        if (!hasFrame) { Graphics.Blit(source,destination); return; }
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+        if (!preparedMovie && !hasFrame) PrepareMovie(source);
+#endif
+        if (!hasFrame && !mission.Opening) { Graphics.Blit(source,destination); return; }
+        if (mission.Present(session,source,destination)) return;
         float aspect = (float)source.width / source.height * 9f / 16f;
         present.SetTexture("_Bezel", display.Bezel ? display.Bezel : Texture2D.blackTexture);
         present.SetVector("_Fit", display.Inset * new Vector4(Mathf.Max(1, aspect), Mathf.Max(1, 1/aspect), 0, 0));
@@ -295,28 +399,37 @@ public sealed class AC1Player : MonoBehaviour
         // Use embedded glyphs even when the OS has no LegacyRuntime font.
         if (!hudFont) hudFont=Resources.Load<Font>("LatoLatin-Regular");
         if (hudFont && GUI.skin.label.font!=hudFont) GUI.skin.label.font=hudFont;
-        if (!hasFrame && session.Error==null) {
+        if (mission.Opening && session.Error==null) {
+            mission.Draw(hudFont,session);
+            return;
+        }
+        if (!hasFrame && session.Error==null && Event.current.type==EventType.Repaint) {
             if (loading==null) loading=new GUIStyle(GUI.skin.label) {
                 alignment=TextAnchor.MiddleCenter, fontSize=18, fontStyle=FontStyle.Bold
             };
             float x=Screen.width*.5f, y=Screen.height*.5f;
-            GUI.Label(new Rect(x-150,y-36,300,32),"AC1   /   LOADING",loading);
-            GUI.color=new Color32(55,69,81,255);
-            GUI.DrawTexture(new Rect(x-120,y+12,240,3),Texture2D.whiteTexture);
+            GUI.Label(new Rect(x-250,y-36,500,32),mission.StartupLabel,loading);
+            var old=GUI.color;
             GUI.color=new Color32(255,148,48,255);
-            GUI.DrawTexture(new Rect(x-120+Mathf.PingPong(Time.realtimeSinceStartup*180,192),y+12,48,3),Texture2D.whiteTexture);
-            GUI.color=Color.white;
+            GUI.DrawTexture(new Rect(Mathf.Round(x)-120,Mathf.Round(y)+12,240,3),Texture2D.whiteTexture);
+            GUI.color=old;
         }
+        if (hasFrame && mission.Visible) mission.Draw(hudFont,session);
         if (hasFrame) menu?.DrawCounter();
-        menu?.DrawCacheStatus();
+        if (hasFrame) menu?.DrawCacheStatus(mission.Visible);
         menu?.Draw();
         if (session.Error != null) GUI.Label(new Rect(16,16,700,60), session.Error);
+        if (AC1Performance.Detail && Event.current.type==EventType.Repaint)
+            menu?.Performance?.Painted();
     }
 
     void OnDisable()
     {
+        pendingCamera=false;
+        lastCullFrame=-2;
         Cursor.lockState=CursorLockMode.None;
         Cursor.visible=true;
+        mission?.Close(session);
         session?.Dispose();
         menu?.Dispose();
         display?.Close();

@@ -5,7 +5,7 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 - [RecompLauncher](#recomplauncher)
 - [Building the project](#building-the-project)
 - [Creating release packages](#creating-an-end-user-release-package)
-- [In-game overlay options](../README.md#in-game-overlay)
+- [In-game overlay options](../docs/controls.md#in-game-menu)
 - [Launcher settings](#launcher-configuration)
 - [RetroAchievements](#retroachievements)
 - [Bezel images](../UI_ASSETS.md#bezel-artwork)
@@ -33,13 +33,19 @@ For an optional brighter armor preview, repeat `--lift-armor filename.png` for i
 
 Run `python3 scripts/test_ac_world_hud.py` and `python3 scripts/test_unity_state_compat.py` after changes to GPU submission. Review the generated execution manifests for every prepared title. The shared machine contract must match before adding a destination in `unity/prepare.py`. With the directional radar fix the execution IDs are `53e540a1` with native calls and `20e1e9b5` with the alternate call configuration. They accept the earlier HUD test profiles `0853d203` and `d0cb6da5`. Existing offline v11 slots migrate in memory. Raw memory cards are unchanged.
 
+The mission compiler now has CMake source identity `6fd56f02`. The primary-only search changes the offline compiler policy. Keep `d88a7120` and earlier native caches separate. A new setup builds modules under its own compiler identity and can reuse them on subsequent visits. The Unity player still uses `53e540a1` for native calls. The staged Unity loader accepts the reviewed offline v11 profiles, including both `ed069a3e` and `d88a7120` paired with `53e540a1`, for forward migration to this exact pair on a private copy. It leaves the original file intact. Do not use the setup host identity for a player migration. Run `python3 -B scripts/test_unity_state_compat.py` when the compiler inputs change. It recalculates the CMake hash and exercises both ABI flavors. Review the execution contract and test copied slots and cards before adding any new mapping.
+
+For a save compatibility check, run `python3 -B unity/test_slot_peers.py` from the candidate source tree alongside the existing state tests. Use disposable copies of both cards and the oldest working original slot. Also make a fresh offline state in the original AC1Recomp build. Verify its resume point on each package, move in combat, write a separate quicksave and load it. Compare the imported cards, slot and thumbnail with their original hashes. Verify the game serial and Master disc token independently. Keep private saves out of the build tree used for packaging.
+
+The original-to-preview path is one-way. In the current candidate, Windows can additionally read the matching Linux PGXP v11 offline profile. Check the exact OpenBIOS identity, game entry, compiler, ABI and both execution IDs in `unity/prepare.py`. AC1 receives `ceb7a4da` at `c2905d0b`, Project Phantasma receives `b79a1726` at `53e540a1`, and Master of Arena receives `81739d13` at `53e540a1`. Keep normal section and resume checks enabled. Raw memory cards, the original program, live sessions and state writers need no changes.
+
 Edit the common HD minification shader in `unity/Bridge/world-mip.inc`. Run `python3 unity/shader.py` followed by `python3 unity/index.py` before staging. Compare 4:3 and 16:9 combat on each disc, with Vulkan and OpenGL. Check AP, energy, radar contacts and weapons against the sides, and check moving lock text and compass position separately. Inspect title and menu text before loading a save. Check Project Phantasma’s directional radar glyphs in A.C. Test. A passing boot or an unchanged execution manifest alone cannot verify combat.
 
 Test both AC1 revisions with the same game binary in a disposable installation. Record its SHA-256 before switching discs and verify it again after the second run. In the game log, check the detected disc serial and active texture folder together. Expect `SCUS-94182` with `armored-core-1.0` and `SLUS-01323` with `armored-core-1.1`. The shared game configuration ID alone cannot identify the mounted disc.
 
 ## RecompLauncher
 
-RecompLauncher and the standalone launcher are supported. The Unity preview shares the original AC1Recomp listing and release feed. Use the Unity repository’s [release packages](https://github.com/NeonLightning/AC1Recomp-Unity/releases) for this version.
+The [Unity releases](https://github.com/NeonLightning/AC1Recomp-Unity/releases) support RecompLauncher and the standalone launcher. Keep `NeonLightning/AC1Recomp-Unity` in the release manifest and AppImage update feed. The package name and desktop ID stay unchanged.
 
 Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The Windows ZIP, Linux tarball and AppImage include offline build tools for all three titles. The tarball launcher and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
 
@@ -65,11 +71,163 @@ Generated overlay caches and capture history belong to the current user under
 versions and contain no discs, saves or settings. Each title has a separate
 cache, namespaced by compiler, architecture, codegen/config hashes and runtime
 flavor. Toggling PGXP in-game does not invalidate it; separate PGXP and non-PGXP
-binaries use their existing `_f2` and `_f0` namespaces. Generate & rebuild
-precompiles the title's existing capture store with two workers. Game startup
-also queues all known captures, and live compilation of newly discovered
-overlays is limited to two workers. A non-blocking in-game panel reports when
-an overlay batch is building, ready or failed.
+binaries use their existing `_f2` and `_f0` namespaces.
+
+On Linux, Generate & rebuild and managed setup invoke
+`scripts/precompile_cache.py --scope mapped` after linking and staging the
+offline compiler. The original US AC1 v1.0 or v1.1 disc must match the expected size,
+SHA-1 and archive digests. The bundled OpenBIOS and all input regions have
+their own SHA-256 checks. The v9 plan holds reviewed disc positions, lengths,
+checksums and numeric identifiers. On US 1.0 an offline Full build checks 183 archive
+inputs and nine first-combat inputs. A donor can supply evidence for a module
+without itself needing an output.
+
+For managed setup, use `--prepare --mission-cache=combat` (the fresh Linux
+default), `--mission-cache=quick`, `--mission-cache=load` or
+`--mission-cache=full`. The native launchers pass `AC1_MISSION_CACHE`.
+The hub stores Combat focused as 3 and retains Quick 0, Full 1 and Build
+on load 2. Quick and Build on load install the validated schedule without
+compiling overlays. See the [mission cache table](../docs/setup.md#mission-cache) for the number of modules built by Combat focused. Full uses the same optimizing Clang toolchain
+to build 269 outputs on US 1.0, including shared and hosted mission variants. The
+active compiler folder holds `ac1-missions-v3.plan` and a small
+`ac1-missions-v3.mode` file. An explicit launcher choice overrides the
+stored policy. Only `combat` and `load` opt into a mission-time build.
+An older plan with no mode file defaults to Quick for direct play.
+
+The US 1.1 reprint uses a separate `ac1-us11-pilot-v1.plan` and
+`ac1-us11-pilot-v1.mode`. The pilot schedule has 60 rows for request zero
+and its own pinned digest. Only the original 9b4c1b51 track has a verified
+reprint plan. The player selects a table after identifying the disc, even
+when both tables share a compiler folder. Combat focused validates the same
+12-entry list on both revisions. Build on load and Full use the 60 pilot targets. The compiler
+also publishes one sibling pair used for dispatch. A complete fresh
+build has 61 pairs while the progress display counts only the 60 targets.
+Quick reuses already compiled modules. Loading a state or entering the Nest or mission board
+returns the reprint to ordinary discovery. Keep US 1.1 campaign triggers
+and prepatched discs outside this schedule. The same AC1 executable can use
+the US 1.1 pilot plan with live Undub. Confirm the detected serial and
+active layout before comparing warm and cold results.
+
+When only the other revision has a valid schedule, the new Linux player discards that list and waits for ordinary map reads. It holds off live compilation for the same supported period as the matching list. Fast loading still requires a validated matching plan. With no valid schedule or an unsupported layout, keep ordinary discovery.
+
+For AC1, Combat focused verifies the twelve identifiers in `scripts/ac1_combat.txt`. The Linux setup adapter supplies `--setup-dir` and chooses nine primary modules for US 1.0 or four for US 1.1. Both revisions build the same two movie modules separately. Only Full setup writes a Full receipt. Confirmed modules can be reused if setup is interrupted.
+
+Project Phantasma and Master of Arena verify their own disc identity and schedule. The two Master discs have equal lengths. Use the directory fingerprint and the actual mounted archive table to identify the layout. Live and prepatched Undub use the translated positions. Unknown layouts fall back to normal reads. Master setup uses the verified first disc for the shared code. Project Phantasma uses the original installed track for live Undub. On its prepatched track, verify the full track and archive, then relocate both combat and opening inputs by FDAT extent. The compiler checks the same module digests after relocation. `scripts/test_moa_preload.py` and `scripts/test_moa_preload.cpp` cover selection and read triggers without disc data.
+
+At mission entry the player and offline helper select at most two candidates.
+Position 1 is shared. Position 3 is for the pilot and position 8 is for campaign
+missions, counting from zero. Only keys that belong to the destination may build.
+US 1.0 has 30 two-module schedules including the pilot and 18 single-module
+schedules. The US 1.1 pilot uses the same two keys from its own verified input.
+The earlier preview built every matching key on that list, up to 12 at once.
+
+The compiler keeps all donor images for cross-image call discovery. The
+`--prewarm-primaries` option filters segment views after building that index.
+Missing primary keys fail validation. The offline tool skips interior searches
+only on explicit primary builds with a selection. Older helpers still use the
+general search. Two missing primaries can prepare objects concurrently. The
+foreground build retains the original order and checks the final pairs. Full
+setup, Build on load, live discovery and the generated code identity are unchanged.
+Existing matching modules remain eligible for preparation under every policy.
+For an empty-cache Quick comparison, use a separate profile with an empty
+mission directory. Changing the policy on a populated profile measures
+reuse. After a successful Combat focused pilot, Quick can open and run
+the same matching native modules, including larger sets left by earlier versions. A zero build count alone says
+nothing about the number of existing modules in use.
+If the priority file is missing or unrecognized at launch, the player keeps
+using existing images and interprets missing code. The full mission plan,
+generated module ABI and code generator identity are unchanged.
+
+The Linux live mission worker can compile later selected primary images in
+separate temporary output folders while the first pass runs. Every worker
+sees the complete capture. Only the foreground pass writes the normal
+module pairs and verifies the full selection in compiler order. A shared
+set of file locks limits simultaneous split-unit compilations. There is no
+change to Clang optimization, CPS behavior or the module namespace.
+
+The optional per-title store is
+`<overlay cache>/SCUS-94182/.ac1-mission-objects-v1/`. It keeps up to
+96 MiB of compiler objects after workers exit, including across restarts.
+Keys include the active namespace, toolchain and runtime header identities,
+flags, includes and exact generated unit. The loader checks the key and
+object digest before reuse. For a different source ordinal it restores the
+file symbol with the bundled `llvm-objcopy` or compiles the source normally.
+The descriptor is private to these children. The title build lock covers
+trimming. A missing private store or low space falls back to scratch. No
+completed modules, captures, cards or states are candidates for trimming.
+Quick, Full and ordinary unplanned builds do not start lookahead workers.
+
+`AC1_FAST_MISSION_LOAD=0` disables the extra acceleration behind the
+Linux custom mission screen without changing the build policy. The fast
+path requires the mapped original US disc, a testing or launch signal, a
+completed data read, evidence of guest consumption, and Unity showing
+that exact visit. A compiler may continue only for the same pending
+mission. Entry still waits for its result and a rescan of published files.
+A briefing, fallback, unrelated compiler, XA, movie, link,
+netplay, self-check or fast-loading opt-out keeps normal mission pacing.
+The existing runtime advances the SPU and sends its surplus samples to
+the discard sink. The host pauses the playback device during this window
+so queued PCM survives. Cancel and handoff restore it, reset pacing and
+resynchronize audio. This path changes neither guest instructions nor
+CD clocks. A manual fast-forward and the card loader keep their behavior.
+
+The schedule holds 2,716 entries over 48 destinations. Request zero is
+the single-player qualification test with 60 required pairs and two
+conditional combat variants. The 47 mission lists include shared
+dependencies for entry from an old save. Verified US 1.0 schedules suppress
+startup capture replay and the periodic compiler, including in combat
+and after state loads. Retain the ordinary interpreter for missing code.
+Data read-ahead runs independently. Other revisions use their own paths.
+
+The previous 2,712-row list is accepted by its own SHA-256 digest. Refresh
+setup for the extra pilot and door sequence entries. During an acknowledged
+loading screen the player can open existing mission libraries up to 64 MiB
+per visit. Only the normal loader registers a module after validation.
+The next visit releases unused references. Suppress speculative opens
+during a briefing, an active compiler job or a frozen loader. If the
+compiler finishes on the last tick, either on-load mode can spend up to 150 ms
+opening the remaining libraries in small batches. The pass ends when it
+stops making progress. Dependency outputs can outnumber the files shown
+in the progress counter, which tracks the requested runtime code.
+
+In either on-load mode, name confirmation can start pilot work behind the
+briefing. The full screen waits for dismissal. It reports missing pairs
+then requested sectors and holds control while the worker progresses.
+The limits for a stalled build, stalled reader and display acknowledgement
+are 120 s without a new required pair, 1.5 s and 250 ms respectively.
+An expired mapped compiler job is stopped and joined before the player
+returns to combat. Only the owning process group is eligible. Published
+pairs are rescanned. The timer on the build screen uses elapsed real time.
+A small amber corner spinner is
+reserved for unplanned background builds. Cache checks and successful
+completions are silent.
+
+The read-ahead worker uses a private file handle sharing the mounted drive's
+verified, immutable Undub patch. It uses the live archive offsets to locate
+the start and end of each mission read. Voice and movie addresses use the
+mounted layout. Unverified patched images stay on the normal drive path.
+
+Repeat Easy Setup reuses a completed build. Passing an explicit mission
+mode to managed setup refreshes that policy without regenerating the game.
+Full setup records its verified digest in `ac1-missions-v3.full` on US 1.0
+or `ac1-us11-pilot-v1.full` on US 1.1 beside the private compiler outputs.
+A repeat verifies the disc, plan, configuration, tools, cache identity
+and each of the 269 or 60 scheduled pairs. The US 1.1 Full pass uses the
+same parallel preparation as the on-load pilot without dropping Full's
+entry checks or changing the foreground compiler's output order. Missing,
+altered or mismatched files take the normal compiler path. Runtime module
+validation is unchanged. Only the offline Full selection can expand an
+already valid primary pair. Check each selected library independently
+even where a sibling has the same function. The update verifies both
+library exports and ABI and requires the old entries, CRCs and ranges to
+remain in order within the new manifest. It uses the normal capacity
+limit, cache locks, transactional publication and recovery. Live builds
+and supplemental modules retain the first valid pair. The mapped pass does not replay additive capture history.
+Set `AC1_PRECACHE=0` to disable it for diagnosis. Other compiler selections,
+unmapped discs and the AC1 v1.1 campaign keep the recorded workflow.
+Verify the linker, execution descriptor, module set and repeat setup in a
+clean offline build.
+
 The capture store records actual game code bytes and execution metadata. Treat
 it as copyrighted game-derived data: keep it local and do not include it in
 public bug reports or shared packages.
@@ -86,7 +244,7 @@ For Project Phantasma use `--acpp=...` and `--title=project-phantasma`. For Mast
 
 ### Keyboard profiles
 
-The hub and individual launchers share `launcher.ini`. The [keyboard wizard](../README.md#keyboard-layouts) edits `bind.*` for keyboard or `mouse_bind.*` for keyboard and mouse. On upgrade, existing custom bindings seed both layouts. The original preset and the overlapping WASD edit of that preset migrate to the new defaults.
+The hub and individual launchers share `launcher.ini`. The [keyboard wizard](../docs/controls.md#change-your-bindings) edits `bind.*` for keyboard or `mouse_bind.*` for keyboard and mouse. On upgrade, existing custom bindings seed both layouts. The original preset and the overlapping WASD edit of that preset migrate to the new defaults.
 
 The launcher writes the layout selected by `mouse_aim` to the game's `keybinds.ini` under `[player1]`. The controller fallback reads those same keys. Controller sources stay in `input.ini`. Shoulder duplication applies only to the controller.
 
@@ -105,9 +263,9 @@ RecompLauncher writes the shared `settings.toml`. The following values apply to 
 
 Mouse action IDs are 0 Disabled, 1 Move forward, 2 Move backward, 3 Turn left, 4 Turn right, 5 Change weapon, 6 Boost, 7 Fire, 8 Energy blade, 9 Strafe left, 10 Look up, 11 Strafe right, 12 Look down and 13 Target Assist. Target Assist must be enabled separately. Mouse mode is optional and the pointer is available outside single-player combat. With `controller.mouse_aim` enabled, the in-game **Input** menu also shows **Mouse aim sensitivity (%)** in steps of 5. Accepted changes save to `[controller] mouse_aim_sensitivity` in `settings.toml`.
 
-For [original movies](../README.md#original-movie-scaling), Unity receives the decoded image, dimensions and selected filter together on Vulkan and OpenGL. In the enabled `image-filtering` feature in `mods/state.toml`, set `smoothing = "smooth"` and choose `fmv_filtering` from `nearest`, `bilinear`, `sharp` or `bicubic`. The in-game Movies menu overrides the mode for the session. The Unity player log reports the decoded dimensions and filter number (0–3 in that order). Verify the active backend in `logs/unity-game.log` and look for `AC1 Unity FMV` in `logs/unity-player.log`.
+For [original movies](../docs/video.md#original-movie-scaling), Unity receives the decoded image, dimensions and selected filter together on Vulkan and OpenGL. In the enabled `image-filtering` feature in `mods/state.toml`, set `smoothing = "smooth"` and choose `fmv_filtering` from `nearest`, `bilinear`, `sharp` or `bicubic`. The in-game Movies menu overrides the mode for the session. The Unity player log reports the decoded dimensions and filter number (0–3 in that order). Verify the active backend in `logs/unity-game.log` and look for `AC1 Unity FMV` in `logs/unity-player.log`.
 
-Use the launcher’s shared mod controls for PGXP Precision, Image Filtering, Enhanced Audio and Rewind. They read and write `mods/state.toml`. The launcher migrates older enabled preferences and removes deprecated conflicting keys on save. Fast boot and HLE BIOS choices use the top-level `settings_format = 2`. The 30 FPS cap temporarily suppresses Unity's frame blending without clearing the interpolation preference.
+Use the launcher’s shared mod controls for PGXP Precision, Image Filtering, Enhanced Audio and Rewind. They read and write `mods/state.toml`. The launcher migrates older enabled preferences and removes deprecated conflicting keys on save. Fast boot and HLE BIOS choices use the top-level `settings_format = 2`. Fresh preview profiles enable Lock to 30 FPS. The hub and title launchers share launcher.ini. RecompLauncher exposes --lock-30fps=on or --lock-30fps=off under Display. Direct play accepts AC1_LOCK_30FPS=1 or 0. A session change takes priority. The cap temporarily suppresses Unity frame blending and dynamic frame skipping without clearing either preference.
 
 ---
 
@@ -115,7 +273,7 @@ Use the launcher’s shared mod controls for PGXP Precision, Image Filtering, En
 
 ### Prerequisites
 
-Release packages include the Unity player and offline toolchains. Building the player from source requires the Unity editor and the matching platform modules. See the [Linux](../README.md#building-the-linux-preview) and [Windows](../README.md#building-the-windows-preview-on-linux) build instructions.
+Release packages include the Unity player and offline toolchains. Building the player from source requires the Unity editor and the matching platform modules. See the [Linux](../docs/building.md#linux) and [Windows](../docs/building.md#windows-from-linux) build instructions.
 
 #### Linux (Arch Linux / Manjaro)
 ```bash
@@ -227,7 +385,7 @@ Setup checks swosho’s v1.1-beta output against the same list for raw images an
 Use `scripts/build_release.sh` for the Linux runtime tarball or
 `scripts/build_windows.sh` for the Windows ZIP. Windows users can also run
 `scripts/build_windows.bat` from a MinGW environment with Bash.
-Both scripts force first-run setup hosts, even if you already generated game C. Before packaging, build and index the matching Unity player using the [Linux](../README.md#building-the-linux-preview) or [Windows](../README.md#building-the-windows-preview-on-linux) instructions.
+Both scripts force first-run setup hosts, even if you already generated game C. Before packaging, build and index the matching Unity player using the [Linux](../docs/building.md#linux) or [Windows](../docs/building.md#windows-from-linux) instructions.
 Windows uses `build/windows-setup`. Linux release builds require Docker, Git,
 Python 3, Vulkan headers and `glslc` on the build machine. Use
 `scripts/build_linux_packages.sh` to produce both Linux packages in one build.
@@ -280,6 +438,16 @@ It is a first-run setup build: the complete source/SDK is embedded, but generate
 game C and disc content are not. On first launch, select a legal disc and use
 **Generate & rebuild**; the rebuilt executables are retained for later launches.
 
+### Standalone Linux previews
+
+Build a preview with `scripts/build_linux_packages.sh preview`. The destination defaults to `dist/preview/`. Keep the previous artifact available while packaging by setting `AC1RECOMP_DIST_DIR` to an empty staging directory first. The preview command builds the AppImage and update metadata only. The `appimage` and `both` commands also identify an output directory named `preview` automatically. In a private staging directory with another name, pass `AC1RECOMP_PREVIEW=1` to the builder. The build flag travels with the image after a rename.
+
+A standalone preview uses `${XDG_CONFIG_HOME:-~/.config}/ACRecomp/project-preview/source`. It records the version, project hash and toolchain hash. Reopening that build keeps its generated game and local cache. Opening a different preview replaces the managed source, generated code, old build products and settings. The installer prepares a fresh copy before removing the old one, so leave room for one temporary copy of the setup files. If the previous preview is running, close it before changing builds.
+
+The neighboring `preview-data/` folder holds shared saves, memory cards, Undub patches, replacement media and user dumps. The setup step carries local disc images and track files forward, omitting extracted boot executables. Shared toolchains and compiled overlays keep their existing cache paths. The switch never scans other versions for projects to remove. A regular release keeps its versioned path and RecompLauncher continues to use its managed data root. The 08eb5e1e AppImage predates this policy.
+
+To validate a later build, use the synthetic cases in `scripts/test_appimage_preview.py` and a disposable XDG configuration. Check that a second start reuses the existing output. Switch between two preview builds and verify the same path, fresh generated files, unchanged cards and separate stable install.
+
 ### AppImage update files
 
 The AppImage contains AppStream metadata and a pinned AppImageUpdate command-line
@@ -291,8 +459,7 @@ pattern offline. External AppImageUpdate clients can use the same metadata.
 
 For a release, upload both `AC1Recomp-<version>-x86_64.AppImage` and its matching
 `.AppImage.zsync` under their generated names. Include both in SHA256SUMS.
-The updater searches the latest stable NeonLightning/AC1Recomp release.
-For the Unity preview, download updates manually from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases) because the embedded feed serves the original project.
+Since 0.4.1 the AppImage looks for updates on the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases). Users of the 0.4.0 image need to download 0.4.1 manually because the previous feed targets the original repository.
 A missing index causes update lookup to fail. Existing images without update
 metadata need a one-time manual download. The package is unsigned.
 
@@ -338,7 +505,7 @@ scripts/test_cleanroom_build.sh dist/AC1Recomp-$(cat VERSION)-x86_64.AppImage "/
 scripts/test_cleanroom_build.sh dist/armored-core-recomp-$(cat VERSION)-linux-x64.tar.gz "/path/to/Armored Core.cue" "$HOME/.cache/ac1-tar-test"
 ```
 
-Standalone game data lives below
+Standalone release game data lives below
 `${XDG_CONFIG_HOME:-~/.config}/ACRecomp/project-<version>-<build-id>/source`:
 
 - `games/<title>/generated/` — locally generated recompilation C
@@ -356,7 +523,7 @@ OpenBIOS image and license are included; a retail PS1 BIOS dump is not included.
 
 ## Launcher Configuration
 
-Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls** and **System** manage playback, input and saves. See the [player guide](../README.md#configuring-mods) for graphics options and the [in-game menu](../README.md#in-game-overlay) for changes during play.
+Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls** and **System** manage playback, input and saves. See the [player guide](../README.md#configuring-mods) for graphics options and the [in-game menu](../docs/controls.md#in-game-menu) for changes during play.
 
 In each title's launcher, **System → Invalidate Build Cache** deletes generated game C and compiled overlay caches, then starts **Generate & rebuild** when the disc and build tools are ready. The main launcher's **System** tab offers the same action for the selected title and opens that title's setup. This applies to Armored Core, Project Phantasma and Master of Arena. Disc images, saves, settings and the portable compiler are preserved.
 
@@ -378,3 +545,25 @@ c++ -std=c++17 scripts/test_cheats.cpp -o /tmp/ac1-test-cheats
 ```
 
 The profiles use data offsets from the US [Armored Core](https://etherealgames.com/ps1/a/armored-core/gameshark-codes/), [Project Phantasma](https://almarsguides.com/retro/walkthroughs/ps1/games/armoredcoreprojectphantasma/codebreaker/) and [Master of Arena 1.0](https://almarsguides.com/retro/walkthroughs/PS1/Games/ArmoredCoreMasterOfArena/CodeBreaker/Version1.0/) code lists. The Master of Arena 1.1 offsets differ. Only use the US discs supported by this project.
+
+### Master of Arena inventory and save compatibility
+
+The Unlock parts change applies in the running game after a card or checkpoint load while the cheat is enabled. The inventory is shared by the two Master of Arena profiles. Clear the three reserved entries at ownership offsets 52, 82 and 123 in the in-memory inventory. Never grant those positions. The valid optional range starts at 124 and includes 136. Refill zero quantities only. A larger count on a valid item stays intact. The disabled option does not sanitize a save, and activating it will grant the other valid items too.
+
+The state header, game identity, disc naming, memory card format and migration behavior are unchanged. A player can return to a checkpoint before opening the frozen preview and save the corrected inventory to another slot. A snapshot captured in the middle of the stalled allocation is outside this check. See scripts/test_cheats.cpp and scripts/SCAN_METHOD.md for isolated verification.
+
+### Vulkan work command buffer ownership
+
+One queue services work and presentation. Retain the primary work command buffers in a host array and select the next unused handle with the submission count. A pending handle cannot be recorded again until its queue completes and the whole work pool resets successfully. The [Vulkan pool reset contract](https://docs.vulkan.org/refpages/latest/refpages/source/vkResetCommandPool.html) leaves allocated handles in the initial state. Discarding a handle after submission and allocating a fresh one each interval made the next reset process more handles every time.
+
+Grow the array by eight handles on demand. Keep the existing scanout thresholds, including the staged Unity limit. The pool owns the Vulkan handles until destruction. Teardown also releases the host array and clears the cursor. This change does not change shader, disc, checkpoint or cache identities.
+
+Run `python3 scripts/test_vk_work_buffers.py` with a C compiler and Vulkan headers. It exercises the real work functions from the base and staged renderer with mock queue calls. Compare a fixed, rotating Garage model over an extended paced run with no menu keys. Include compiler-busy samples, frame intervals and process memory in the comparison. A short launch can hide growth over time.
+
+## Mission cache and startup checks
+
+See the [setup guide](../docs/setup.md#mission-cache) for the player options. Build the Unity player again after changing the opening UI. Check the packaged player log on a normal boot. A measured opening has one repaint between the start and the first logo or movie. A direct restore skips the opening.
+
+For Master of Arena, Linux setup validates Disc 1 and prepares code shared by both discs. Each mount separately verifies the current disc and selects the matching original or Undub sector plan. The Windows player can preload disc reads and uses its own runtime compiler. Run `python3 -B scripts/test_moa_preload.py` and compile `scripts/test_moa_preload.cpp` with C++17 to check the setup and runtime plans.
+
+For a live check, set `AC1_PRECACHE_STATS=1` and enter a mission or arena through the game menus. Check the mounted serial, layout and request, then compare queued sectors against actual hits and misses. A state restored inside the fight skips the loading transition. Keep that check separate from an ordinary launch.

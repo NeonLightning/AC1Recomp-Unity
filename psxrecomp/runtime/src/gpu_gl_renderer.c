@@ -3721,6 +3721,10 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
 
 /* Sampler units are program state, not batch state. This retains the old
  * per-batch writes for exact-output comparisons. */
+extern void ac_preload_hd_pump(int (*)(const GpuHdTextureImage*));
+static int warm_gl_page(const GpuHdTextureImage* image) {
+    return hd_gl_texture(image)!=0;
+}
 static int sampler_units_once_on(void) {
     static int enabled = -1;
     if (enabled < 0) {
@@ -7015,6 +7019,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
 void gl_renderer_present_blank(void) {
     GL_RT_SYNC("present_blank");
     if (!s_ctx) return;
+    if (!s_rth_on || rt_on_render_thread() || rt_held()) ac_preload_hd_pump(warm_gl_page);
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh); glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
@@ -10749,6 +10754,7 @@ static int dyn_apply(int snew) {
 }
 
 static void dyn_after_present(void) {
+    if (s_ctx && (!s_rth_on || rt_on_render_thread() || rt_held())) ac_preload_hd_pump(warm_gl_page);
     /* Recording: the present was queued, not run; the step it would follow
      * is recorded after it (gl_renderer_step_internal_scale_now). */
     if (s_rth_on && !rt_on_render_thread() && !rt_held()) return;

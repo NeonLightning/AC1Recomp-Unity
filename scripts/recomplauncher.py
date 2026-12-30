@@ -63,7 +63,12 @@ def run(tool, *args):
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               encoding='utf-8', errors='replace') as child:
             for line in child.stdout:
-                print(line, end='')
+                fields = line.rstrip().split(' ', 3)
+                if (len(fields) == 4 and fields[0] == 'AC1CACHE'
+                        and fields[1].isdecimal() and fields[2].isdecimal() and int(fields[2])):
+                    progress(.55 + .40 * min(int(fields[1]) / int(fields[2]), 1), fields[3])
+                else:
+                    print(line, end='')
                 log.write(line)
             if child.wait():
                 raise RuntimeError(f'{tool.name} failed (exit {child.returncode}). See logs/setup.log.')
@@ -88,7 +93,21 @@ def disc_hashes(prep, slot):
     return [digest for digest, number in zip(hashes, numbers, strict=True) if number == slot]
 
 
-def prepare(data, title, sources, version):
+def refresh_mission_mode(data, title, meta, mode):
+    # A new policy is a cache operation. Keep the generated game and
+    # discard no pre-existing modules. Ordinary repeat setup stays cheap.
+    if (not mode or title not in ('armored-core', 'project-phantasma', 'master-of-arena') or not sys.platform.startswith('linux')
+            or os.environ.get('AC1_PRECACHE') == '0'):
+        return
+    backend = os.getenv('PSX_OVERLAY_BACKEND') or meta.get('runtime', {}).get('overlay_backend', 'auto')
+    helper = data / 'scripts/precompile_cache.py'
+    if str(backend).lower() not in ('auto', 'gcc', '') or not helper.is_file():
+        return
+    run(helper, '--project-root', data, '--runtime-dir', data,
+        '--game', title, '--scope', 'mapped', '--mode', mode)
+
+
+def prepare(data, title, sources, version, cache_mode=None):
     from psxrecomp_cli import DiscVerifyError, ProgressReporter, verify_disc_path, ensure_chd_reader
     from psx_chd import LIB_ENV
     base, keys = TITLES[title]
@@ -132,6 +151,7 @@ def prepare(data, title, sources, version):
                 previous = None
             current = previous == identity['sha1']
     if current:
+        refresh_mission_mode(data, title, meta, cache_mode)
         return False
     marker.unlink(missing_ok=True)
     if len(sources) != len(keys):
@@ -173,9 +193,12 @@ def main():
             os.environ['RETCOMM_TOOLCHAIN_DIR'] = str(pack)
     parser = argparse.ArgumentParser()
     parser.add_argument('--prepare', action='store_true')
+    parser.add_argument('--mission-cache', choices=('combat','quick','load','full'),
+                        help='Linux AC1 US 1.0 missions, US 1.1 pilot test, Project Phantasma and Master of Arena combat. New setups default to combat. Existing builds keep their policy unless you specify one.')
     parser.add_argument('--title', choices=TITLES)
     parser.add_argument('--disc', type=int, choices=(1, 2))
     parser.add_argument('--save-loading', choices=('on', 'off'))
+    parser.add_argument('--lock-30fps', choices=('on', 'off'))
     mod_options = {
         'resolution': ('off', '2x', '3x', '4x', '6x', '8x'),
         'crt': ('off', 'crt', 'composite', 'trinitron'),
@@ -189,6 +212,9 @@ def main():
         for key in keys:
             parser.add_argument('--' + key, type=Path)
     args = parser.parse_args()
+    if args.mission_cache:
+        if not args.prepare:parser.error('--mission-cache requires --prepare')
+        os.environ['AC1_MISSION_CACHE']=args.mission_cache
     data = Path(os.environ['RECOMPLAUNCHER_DATA']).resolve()
     if INSTALL.is_relative_to(data):
         raise ValueError('Use a dedicated RecompLauncher data folder')
@@ -227,7 +253,7 @@ def main():
             for title, sources in selected.items():
                 if sources and len(sources) != len(TITLES[title][1]):
                     raise WrongDisc(next(k for k in TITLES[title][1] if not getattr(args, k)))
-                rebuilt |= prepare(data, title, sources, version)
+                rebuilt |= prepare(data, title, sources, version, args.mission_cache)
             built = {}
             for name, (base, _) in TITLES.items():
                 marker = data / 'games' / name / 'prepared.json'
@@ -255,6 +281,8 @@ def main():
         slot = settings.get('disc', {}).get('selected', 1)
     if args.disc:
         slot = args.disc
+    if args.lock_30fps:
+        os.environ['AC1_LOCK_30FPS'] = '1' if args.lock_30fps == 'on' else '0'
     if args.title == 'armored-core' and args.save_loading:
         os.environ['AC1_FAST_SAVE_LOAD'] = '1' if args.save_loading == 'on' else '0'
     for name in mod_options:

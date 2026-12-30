@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import sys
 from compact_release import compact_runtime
+from setup_release import MISSION_INPUTS
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
@@ -67,10 +68,14 @@ compact_runtime(dest, windows)
 index = {}
 for path in sorted(dest.rglob('*')):
     rel = path.relative_to(dest)
-    if rel.parts[0] not in {'psxrecomp', 'recomp-ui', 'launcher', 'assets', 'games',
+    if rel.as_posix() not in MISSION_INPUTS and rel.parts[0] not in {
+                             'psxrecomp', 'recomp-ui', 'launcher', 'assets', 'games',
                              'mods', 'bios', 'CMakeLists.txt', 'VERSION', 'framework_pins.txt',
                              'tools', 'overlay_toolchain', 'unity-player'}:
         continue
     if path.is_file():
         index[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+for name in MISSION_INPUTS:
+    if name not in index:
+        raise ValueError('Missing indexed mission input ' + name)
 (dest / 'setup-files.json').write_text(json.dumps(index, indent=2), encoding='utf-8')

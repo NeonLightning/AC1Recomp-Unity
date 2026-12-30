@@ -11,6 +11,14 @@ endif()
 
 project(AC1 LANGUAGES C CXX)
 
+# Standalone Generate & rebuild uses these defaults. Keep it aligned with
+# the managed release and scripts/build.sh while honoring explicit overrides.
+option(PSX_NATIVE_STATIC_CALLS "Use validated native calls in enhanced builds" ON)
+option(PSX_NATIVE_TAIL_CHAINS "Use guaranteed tail transfers when supported" ON)
+# Leave the normal execution identity intact pending save and geometry checks.
+option(AC1_PP_LAZY_PGXP "Trial reduced register copies in Linux ENHANCED Phantasma" OFF)
+option(AC1_FMV_WINDOW "Opening and precision path for the three Linux game players" ON)
+
 # Keep fetched dependency sources and their CMake build trees outside the
 # disposable per-build directory. FETCHCONTENT_BASE_DIR can still be overridden.
 if(NOT DEFINED FETCHCONTENT_BASE_DIR OR FETCHCONTENT_BASE_DIR STREQUAL "" OR
@@ -89,7 +97,8 @@ psxrecomp_add_game_runtime(psx-armored-core
 
 # Only the AC1 game executable uses the SCUS-94182 timer wait.
 if(NOT PSXRECOMP_FORCE_SETUP_HOST)
-    target_compile_definitions(psx-armored-core PRIVATE PSX_TURBO_WAIT_HEADER="mission_wait.h")
+    target_compile_definitions(psx-armored-core PRIVATE
+        PSX_TURBO_WAIT_HEADER="mission_wait.h" PSX_QUIET_DISPLAY_HISTORY=1)
 endif()
 
 psxrecomp_add_game_runtime(psx-project-phantasma
@@ -106,6 +115,18 @@ psxrecomp_add_game_runtime(psx-project-phantasma
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/games/project-phantasma/codegen_setup.c"
     CODEGEN_SETUP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/games/project-phantasma"
 )
+
+# Generated Linux Project Phantasma builds share the passive history policy.
+# A missing dispatch marker selects a setup host even without the force flag.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PSXRECOMP_FORCE_SETUP_HOST)
+    get_target_property(_pp_defs psx-project-phantasma COMPILE_DEFINITIONS)
+    if("PSX_HAS_GAME_DISPATCH=1" IN_LIST _pp_defs AND "PSX_NO_DEBUG_TOOLS=1" IN_LIST _pp_defs
+       AND NOT "PSX_COSIM=1" IN_LIST _pp_defs)
+        target_compile_definitions(psx-project-phantasma PRIVATE PSX_QUIET_DISPLAY_HISTORY=1)
+    endif()
+    unset(_pp_defs)
+endif()
 
 psxrecomp_add_game_runtime(psx-master-of-arena
     PRELOADED_MODS_DIR "${PSX_PRELOADED_MODS}"

@@ -9,6 +9,7 @@ sealed class AC1Display
     float poll;
     int width, mode=-1, vsync=-1;
     bool lock30;
+    public bool Lock30 => lock30;
     int interpolationRate=-1;
     public bool Interpolate {get;private set;}
     public bool MouseAim {get;private set;}
@@ -123,7 +124,8 @@ sealed class AC1Display
             mode=m; width=w;
             if (resize) Resize(mode!=0);
             int sync=Get(video,"vsync")=="immediate"?0:1;
-            bool cap=Get(hub,"lock_30fps")=="1";
+            string requestedCap=System.Environment.GetEnvironmentVariable("AC1_LOCK_30FPS");
+            bool cap=requestedCap=="0" || requestedCap=="1" ? requestedCap=="1" : Get(hub,"lock_30fps","1")!="0";
             int limit=Number(menu,"cap",-1);
             if (limit>=0) cap=limit!=0;
             bool interpolate=!cap && Get(video,"frame_interpolation")=="true";

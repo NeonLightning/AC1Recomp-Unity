@@ -13842,6 +13842,49 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
                          "written next to the game.");
         ImGui::TextColored(col(th.text_muted), "%s", prep_note);
         ImGui::PopTextWrapPos();
+#if defined(__linux__)
+        const bool pp_cache=m->game_name && !strcmp(m->game_name,"Armored Core: Project Phantasma");
+        const bool moa_cache=m->game_name && !strcmp(m->game_name,"Armored Core: Master of Arena");
+        if (plat==SETUP_PLAT_PSX && m->game_name && (pp_cache || moa_cache || !strcmp(m->game_name,"AC1"))) {
+            const char* cache_mode=std::getenv("AC1_MISSION_CACHE");
+            int mode=!cache_mode || !std::strcmp(cache_mode,"combat") ? 3 :
+                     !std::strcmp(cache_mode,"full") ? 1 :
+                     !std::strcmp(cache_mode,"load") ? 2 : 0;
+            // Keep all choices in the setup modal's navigation scope.
+            ImGui::TextUnformatted(moa_cache ? "Mission cache (both Master of Arena discs)" :
+                                   pp_cache ? "Mission cache (A.C. Test, missions and Arena)" :
+                                   "Mission cache (US 1.0 missions and US 1.1 pilot test)");
+            const float gap=ImGui::GetStyle().ItemSpacing.x;
+            float remaining=ImGui::GetContentRegionAvail().x;
+            const auto choice=[&](const char* label,int value,bool first) {
+                const float width=ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x+
+                                  ImGui::CalcTextSize(label,nullptr,true).x;
+                if (!first && remaining>=width+gap) {
+                    ImGui::SameLine(0,gap);
+                    remaining-=gap;
+                } else remaining=ImGui::GetContentRegionAvail().x;
+                remaining-=width;
+                return ImGui::RadioButton(label,&mode,value);
+            };
+            bool changed=choice("Combat focused##ac1_cache",3,true);
+            changed|=choice("Quick setup##ac1_cache",0,false);
+            changed|=choice("Build on load##ac1_cache",2,false);
+            changed|=choice("Full setup##ac1_cache",1,false);
+            if (changed)
+                setenv("AC1_MISSION_CACHE",mode==3 ? "combat" : mode==2 ? "load" : mode==1 ? "full" : "quick",1);
+            ImGui::PushTextWrapPos(wrap_x);
+            ImGui::TextColored(col(th.text_muted),"%s",mode==3 && moa_cache ?
+                "Prepare shared combat code from Disc 1 for missions and both Arena discs." :
+                mode==3 ? "Prepare common combat code during setup. Reuse it across missions and build missing code on load." :
+                mode==2 ? "Build missing code during mission loading. First visits can take several minutes." :
+                mode==1 && moa_cache ? "Prepare all mapped Master of Arena modules from Disc 1 for both discs." :
+                mode==1 && pp_cache ? "Prepare all mapped Project Phantasma combat modules during setup." :
+                mode==1 ? "Build the pilot test at setup for either US disc, plus all US 1.0 missions." :
+                "Preload map data and reuse cached code on the supported routes.");
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+        }
+#endif
         const char* prep_lbl = (m->prepare_disc_label && m->prepare_disc_label[0])
                                    ? m->prepare_disc_label
                                    : ((m->rebuild_after_prepare &&

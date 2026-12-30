@@ -13,18 +13,52 @@ def patch(source,src,windows=False):
         if old not in code: raise ValueError(f"Check {src}: missing {old}")
         code = code.replace(old, new)
     if src.name == 'debug_server.c':
+        # Keep a requested census setting through detach and reconnect.
+        # Only the passive AC1 release recorder follows the quiet flag.
+        for value in (0, 1):
+            call = f'gpu_ws_census_set({value}); send_fmt'
+            if code.count(call) != 1:
+                raise ValueError(f'Check draw census control in {src}')
+            change(call, f'ac1_census_command({value}); send_fmt')
+        marker = 'static void handle_ws_census(int id, const char *json)'
+        change(marker, '''/* Explicit AC1 draw history controls. */
+#if defined(PSX_NO_DEBUG_TOOLS) && defined(PSX_QUIET_DISPLAY_HISTORY) && PSX_QUIET_DISPLAY_HISTORY
+static int ac1_census_manual;
+static void ac1_census_command(int on) {
+    ac1_census_manual = 1;
+    gpu_ws_census_set(on);
+}
+#else
+#define ac1_census_command gpu_ws_census_set
+#endif
+''' + marker)
         # Omit the passive write ring and fingerprint during offline
         # play without a debugger, tracing ranges, or a recorder.
-        change('static void history_record_live_write(', '''static int unity_quiet_writes;
+        change('static void history_record_live_write(', '''int ac1_unity_quiet_writes;
+#if defined(PSX_NO_DEBUG_TOOLS) && defined(PSX_QUIET_DISPLAY_HISTORY) && PSX_QUIET_DISPLAY_HISTORY
+_Atomic int ac1_quiet_gl_history;
+#endif
 int ac1_unity_history_mode(int offline) {
     if (s_debug_write_interest_dirty) debug_server_write_interest_rebuild();
-    unity_quiet_writes = offline && s_listen == SOCK_INVALID && !getenv("PSX_WTRACE_BOOT_RANGES") &&
+    ac1_unity_quiet_writes = offline && s_listen == SOCK_INVALID && !getenv("PSX_WTRACE_BOOT_RANGES") &&
                          s_rec_frame < 0;
-    return unity_quiet_writes;
+#if defined(PSX_NO_DEBUG_TOOLS) && defined(PSX_QUIET_DISPLAY_HISTORY) && PSX_QUIET_DISPLAY_HISTORY
+    atomic_store_explicit(&ac1_quiet_gl_history, ac1_unity_quiet_writes, memory_order_relaxed);
+    /* Pause the optional primitive history only. Leave scene classification
+     * and any active diagnostic session (including manual switches) alone. */
+    static int census_paused;
+    const int pause_census = ac1_unity_quiet_writes && !g_ls_mode && !g_ls_replay_active &&
+        !g_ds_recording && !g_ram_read_watch_active && !g_psx_render_pass_active;
+    if (!ac1_census_manual && pause_census != census_paused) {
+        gpu_ws_census_set(!pause_census);
+        census_paused = pause_census;
+    }
+#endif
+    return ac1_unity_quiet_writes;
 }
 static void history_record_live_write(''')
         change('    fp_record_write(phys, new_val, g_debug_last_store_pc);',
-               """    if (unity_quiet_writes && !s_debug_write_interest_dirty && s_rec_frame < 0) {
+               """    if (ac1_unity_quiet_writes && !s_debug_write_interest_dirty && s_rec_frame < 0) {
         psx_fp_note_quiet(&s_fp);
     } else {
     fp_record_write(phys, new_val, g_debug_last_store_pc);""")
@@ -42,13 +76,40 @@ static void history_record_live_write(''')
     if (inputs.disc_independent)
         fprintf(stdout,"AC1Unity: offline mods independent of disc content\\n");""")
     if src.name == 'main.cpp':
+        if not windows:
+            change('#if defined(PSX_TURBO_WAIT_HEADER) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)',
+                   '#if (defined(PSX_TURBO_WAIT_HEADER) || defined(PSX_COMBAT_WAIT)) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)')
         change('#include "fast_forward.h"', '''#include "fast_forward.h"
 extern "C" int ac1_unity_history_mode(int);
 extern "C" { int ac1_mission_wait = 0; }''')
         change('    if (g_turbo_wait_sites)\n        psx_idle_turbo_wait(manual_turbo_requested &&', '''    static const bool full_history = std::getenv("AC1_FULL_TRACE") != nullptr;
     const bool quiet = ac1_unity_history_mode(!sio1_link_active && !full_history &&
         !psx_netplay_active() && !psx_selfcheck_resim_active());
+#ifdef PSX_MASTER_WAIT
+    static const bool master_wait_allowed=!std::getenv("PSX_IDLE_SKIP") && !std::getenv("PSX_IDLE_SKIP_EXT");
+    ac1_mission_wait = quiet && master_wait_allowed && ac_analog_layout == &AcAnalog::moa &&
+        !psx_selfcheck_input_locked() && !psx_start_consumer_enabled() &&
+        !g_turbo_wait_sites && !fmv_skip_active && !turbo_loads_active &&
+        !gpu_display_is_depth24() && !AcPreload::loadingStatus() &&
+        AcPreload::Combat::master(ac_preload_revision) &&
+        AcPreload::mountedRevision()==ac_preload_revision ? int(ac_preload_revision) : 0;
+#elif defined(PSX_COMBAT_WAIT)
+    // A verified serial and the measured loop signatures are both required.
+    // PP has no generic turbo sites. Retain its verified timer waits during
+    // manual fast-forward only while the player is in a live fight. The timer
+    // hook still checks interrupts and deadlines on each candidate loop.
+    static const bool wait_allowed=!std::getenv("PSX_IDLE_SKIP") && !std::getenv("PSX_IDLE_SKIP_EXT");
+    ac1_mission_wait = quiet && wait_allowed && ac_analog_layout == &AcAnalog::pp &&
+        !psx_selfcheck_input_locked() && !psx_start_consumer_enabled() &&
+        (!manual_turbo_requested
+#if defined(__linux__) && defined(PSX_HAVE_VULKAN) && defined(PSX_NO_DEBUG_TOOLS)
+         || (!g_turbo_wait_sites && !fmv_skip_active && !turbo_loads_active &&
+             !gpu_display_is_depth24() && ac_pp_draws_combat())
+#endif
+        );
+#else
     ac1_mission_wait = quiet && g_turbo_wait_sites && !manual_turbo_requested;
+#endif
     if (g_turbo_wait_sites)
         // Reuse AC1's audited read-only movie queue poll at normal speed.
         // The detector advances whole iterations before the device deadline.
@@ -64,7 +125,150 @@ extern "C" { int ac1_mission_wait = 0; }''')
     if (binding && p1_host_present() && psx_hotkey_pad_down(binding, 0,
         SDL_CONTROLLER_BUTTON_BACK, p1_host_button_down, p1_host_axis_value, nullptr))
         return 1;''')
+    if src.name == 'gpu_hd_textures.cpp' and not windows:
+        # Pixel-identical expansion and aligned replacement assembly.
+        anchor='std::shared_ptr<Composition> compose('
+        change(anchor,'#ifdef AC1_FMV_WINDOW\n'+(project/'Bridge/ac_composite.inc').read_text()+'#endif\n'+anchor)
+        change('    for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)\n        native_pixel(query, palette, query.u_first + (static_cast<uint64_t>(x) * 2 + 1) * native_width / (width * 2u),\n            query.v_first + (static_cast<uint64_t>(y) * 2 + 1) * native_height / (height * 2u),\n            result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);\n','#ifdef AC1_FMV_WINDOW\n    ac_expand_native(query, palette, width, height, result->rgba.data());\n#else\n    for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)\n        native_pixel(query, palette, query.u_first + (static_cast<uint64_t>(x) * 2 + 1) * native_width / (width * 2u),\n            query.v_first + (static_cast<uint64_t>(y) * 2 + 1) * native_height / (height * 2u),\n            result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);\n#endif\n')
+        aligned='        const int x0 = std::clamp(static_cast<int>(std::floor((match.clip_u - query.u_first)'
+        change(aligned,'#ifdef AC1_FMV_WINDOW\n        if (ac_place_aligned(query, match, image, width, height, result->rgba.data())) continue;\n#endif\n'+aligned)
+        site='extern "C" void gpu_hd_textures_begin_copy('
+        change(site,"""// An exact self-copy invalidates metadata, but has no new pixel data.
+#if defined(PSX_COMBAT_WAIT) && defined(PSX_HAVE_VULKAN) && defined(PSX_NO_DEBUG_TOOLS)
+extern "C" int ac_hd_copy_metadata_only(void) {
+    if (!session || !session->duck || !native_vram || session->dump ||
+        !session->replacements || session->copy_pending) return 0;
+    DuckTextureConfig cfg{};
+    duck_texture_pack_get_config(session->duck, &cfg);
+    return !cfg.convert_copies_to_writes;
+}
+#endif
+"""+site)
+    if src.name == 'gpu_render.c' and not windows:
+        # PP issues an unmasked two-word copy onto itself on each alternating
+        # framebuffer. Keep the GP0 operation, both metadata callbacks, mask
+        # checks and normal GPU ordering. Only pixel consumers need a mirror.
+        first="""    if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);
+    gpu_hd_textures_begin_copy(sx,sy,dx,dy,w,h);
+    g_b->copy_rect(sx, sy, dx, dy, w, h);
+    if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);"""
+        change(first,"""    int sync_copy=g_effective==GR_BACKEND_VULKAN;
+#if defined(__linux__) && defined(PSX_COMBAT_WAIT) && defined(PSX_HAVE_VULKAN) && defined(PSX_NO_DEBUG_TOOLS)
+    if (sync_copy && sx==0 && sy==0 && dx==0 && dy==0 && w==2 && h==1) {
+        extern int ac_vk_plain_frame_copy(void);
+        extern int ac_hd_copy_metadata_only(void);
+        if (ac_hd_copy_metadata_only() && ac_vk_plain_frame_copy()) sync_copy=0;
+    }
+#endif
+    if (sync_copy) g_b->vram_read(0,0);
+    gpu_hd_textures_begin_copy(sx,sy,dx,dy,w,h);
+    g_b->copy_rect(sx, sy, dx, dy, w, h);
+    if (sync_copy) g_b->vram_read(0,0);""")
+    if src.name == 'gpu_vk_renderer.c' and not windows:
+        # The normal cache owns these pipelines. Prepare only the opening
+        # draw states we measured, before the animation and audio clocks.
+        # On a failed prime, let normal first use retry with its usual checks.
+        target='    if (!create_render_targets()) return 0;'
+        change(target,target+r"""
+#if defined(__linux__) && defined(AC1_FMV_WINDOW) && defined(PSX_NO_DEBUG_TOOLS)
+    const char *warm=getenv("AC1_VK_WARMUP");
+    if (unity && s_ready && (!warm || strcmp(warm,"0"))) {
+        // Plain and alpha-masked texture draws, plain triangles, and the
+        // two texture blend modes at the handoff from movie to title.
+        static const int keys[][5] = {
+            {1,0,0,0,0}, {1,0,0,0,1}, {0,0,0,0,0}, {1,0,1,0,0}, {1,0,2,0,0}
+        };
+        const uint64_t began=SDL_GetPerformanceCounter();
+        unsigned prepared=0;
+        for (unsigned i=0; i<sizeof(keys)/sizeof(keys[0]); ++i) {
+            const int *k=keys[i];
+            if (!get_pipeline(k[0],k[1],k[2],k[3],k[4])) break;
+            ++prepared;
+        }
+        fprintf(stderr,"[Vulkan] Unity pipelines ready %u/%u in %.2f ms\n",prepared,
+                (unsigned)(sizeof(keys)/sizeof(keys[0])),
+                (SDL_GetPerformanceCounter()-began)*1000.0/SDL_GetPerformanceFrequency());
+    }
+#endif""")
+        area='static void vkb_set_draw_area(int x1, int y1, int x2, int y2) {'
+        # Only move the existing queue-idle recycle when a previous frame
+        # fence has completed. Pool ownership, reset and the hard cap stay
+        # with gpu_sync and submit_for_scanout. Never reset mid-recording.
+        change(area,area+"""
+#if defined(PSX_NO_DEBUG_TOOLS)
+    if (s_work_submissions >= 24 && s_work_submissions < 32 && !s_work_cb &&
+        !s_tcount && !s_vcount && unity && s_ready && s_ctx_ok && s_frame_idx) {
+        static uint32_t checked;
+        if (checked != s_frame_idx) {
+            checked = s_frame_idx;
+            const char *mode=getenv("AC1_VK_EARLY_RECYCLE");
+            VkFence fence = s_fence[(s_frame_idx-1)%VK_FRAMES];
+            if (mode && !strcmp(mode,"1") && fence && p_vkGetFenceStatus &&
+                p_vkGetFenceStatus(s_dev,fence)==VK_SUCCESS)
+                gpu_sync();
+        }
+    }
+#endif""")
+        site='static void vkb_set_mask_bits(int s, int c) {'
+        change(site,"""#ifdef AC1_VK_FRAME_GUARD
+int ac_vk_plain_frame_copy(void) {
+    extern int ac_pp_draws_combat(void);
+    const char *mode=getenv("AC1_VK_HD_COPY");
+    if (ac_vk_frame_known && mode && !strcmp(mode,"1") && unity && s_ready && s_ctx_ok && s_vram &&
+           !s_mask_set && !s_mask_check && s_da_x1==0 && s_da_x2==319 &&
+           (s_da_y1==0 || s_da_y1==240) && s_da_y2==s_da_y1+239 &&
+           !gpu_display_is_depth24() && ac_pp_draws_combat()) {
+        ac_vk_frame_deferred=1;
+        return 1;
+    }
+    return 0;
+}
+#endif
+"""+site)
+        key='    free_staging(buf, mem);\n    s_gpu_dirty = 0;'
+        change(key,key+"""
+#ifdef AC1_VK_FRAME_GUARD
+    ac_vk_frame_deferred=0;
+    ac_vk_frame_known=1;
+#endif""")
+        for coords in ('x0, y0, x1, y1','bx0, by0, bx1, by1'):
+            key='rect_add(&s_pack_dirty, '+coords+');'
+            change(key,key+'\n#ifdef AC1_VK_FRAME_GUARD\n    ac_vk_frame_write('+coords+');\n#endif')
+        key='    if (mark_pack) rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);'
+        change(key,key+"""
+#ifdef AC1_VK_FRAME_GUARD
+    if (mark_pack) ac_vk_frame_write(x,y,x+w-1,y+h-1);
+#endif""")
+        key='static void vkb_init(uint16_t *vram) {'
+        change(key,key+"""
+#ifdef AC1_VK_FRAME_GUARD
+    ac_vk_frame_known=ac_vk_frame_deferred=0;
+#endif
+   """)
+        for key in ('    up_add_transfer(0, 0, VRAM_W, VRAM_H);',
+                    '    if (psx_netplay_active()) {\n        s_gpu_dirty = 0;'):
+            change(key,key+"""
+#ifdef AC1_VK_FRAME_GUARD
+    ac_vk_frame_known=ac_vk_frame_deferred=0;
+#endif""")
     if src.name == 'gpu_vk_renderer.c':
+        # Enable host import only for a compatible direct AC1 surface. The
+        # extension is optional, even when enumeration reports it available.
+        change('static int create_device(void) {', '#include "vk-host.inc"\nstatic int create_device(void) {')
+        change('const char *dev_exts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };',
+               '''const char *dev_exts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME };
+    ac_host_enabled=ac_host_supported();''')
+        change('ci.enabledExtensionCount = 1; ci.ppEnabledExtensionNames = dev_exts;',
+               'ci.enabledExtensionCount = 1+ac_host_enabled; ci.ppEnabledExtensionNames = dev_exts;')
+        change('''    if (p_vkCreateDevice(s_phys, &ci, NULL, &s_dev) != VK_SUCCESS)
+        return vk_die("vkCreateDevice failed");''',
+               '''    if (p_vkCreateDevice(s_phys, &ci, NULL, &s_dev) != VK_SUCCESS) {
+        if (!ac_host_enabled) return vk_die("vkCreateDevice failed");
+        ac_host_enabled=0;
+        ci.enabledExtensionCount=1;
+        if (p_vkCreateDevice(s_phys, &ci, NULL, &s_dev) != VK_SUCCESS)
+            return vk_die("vkCreateDevice failed");
+    }''')
         # Give Vulkan room for several accelerated guest frames before
         # recycling descriptors and vertex storage on the single queue.
         change('#define BLIT_DESC_RING 64','#define BLIT_DESC_RING 256')
@@ -72,6 +276,58 @@ extern "C" { int ac1_mission_wait = 0; }''')
         change('#define VK_TBUF_VERTS 98304','#define VK_TBUF_VERTS 393216')
         change('s_work_submissions >= 8','s_work_submissions >= 32')
         change('#define STAGING_CACHE_MAX 48','#define STAGING_CACHE_MAX 96')
+        # Keep the same queue retirement rule. An idle undersized slot is
+        # replaceable only after its successor was mapped successfully.
+        staging = '/* Host-visible staging buffer (TRANSFER_SRC). */'
+        change(staging, '''/* Menu uploads can fill every slot with tiny buffers. When the next
+ * transfer outgrows them, adopt the successful allocation in the smallest
+ * retired slot. A busy entry belongs to a live draw, readback or persistent
+ * image and is never a victim. Larger one-off transfers remain transient. */
+static int ac_staging_slot(const StagingCacheEntry *entries, int count,
+                           VkDeviceSize bytes, int can_grow) {
+    int victim = -1;
+    for (int i = 0; i < count; ++i) {
+        const StagingCacheEntry *e = &entries[i];
+        if (e->busy) continue;
+        if (!e->buf) return i;
+        if (can_grow && bytes <= 512u * 1024u && e->size < bytes &&
+            (victim < 0 || e->size < entries[victim].size))
+            victim = i;
+    }
+    return victim;
+}
+
+''' + staging)
+        change('    p_vkBindBufferMemory(s_dev, *buf, *mem, 0);',
+               '''    if (p_vkBindBufferMemory(s_dev, *buf, *mem, 0) != VK_SUCCESS) {
+        p_vkDestroyBuffer(s_dev, *buf, NULL);
+        p_vkFreeMemory(s_dev, *mem, NULL);
+        return 0;
+    }''')
+        change('''    for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
+        if (!s_staging_cache[i].buf) {
+            s_staging_cache[i].buf = *buf;
+            s_staging_cache[i].mem = *mem;
+            s_staging_cache[i].size = bytes;
+            s_staging_cache[i].map = *map;
+            s_staging_cache[i].busy = 1;
+            break;
+        }
+    }
+''', '''    /* Allocate, bind and map before retiring anything. A failed allocation
+     * leaves the original cache and all in-flight handles unchanged. */
+    const int slot = ac_staging_slot(s_staging_cache, STAGING_CACHE_MAX, bytes,
+                                     unity && s_ready && s_ctx_ok);
+    if (slot >= 0) {
+        StagingCacheEntry *entry = &s_staging_cache[slot];
+        if (entry->buf) staging_destroy(entry->buf, entry->mem);
+        entry->buf = *buf;
+        entry->mem = *mem;
+        entry->size = bytes;
+        entry->map = *map;
+        entry->busy = 1;
+    }
+''')
         # Unity reads both staging and vertex buffers on the CPU. Prefer
         # cached coherent memory over the first (often write-combined) heap.
         change("mi.memoryTypeIndex = find_mem_type(req.memoryTypeBits,\n        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);",
@@ -82,6 +338,14 @@ extern "C" { int ac1_mission_wait = 0; }''')
         change('    /* Only BGRA swapchains match ARGB8888 LE packing used by host_osd. */',
                '    mesh_visible=0; /* include native OSD when active */\n    /* Only BGRA swapchains match ARGB8888 LE packing used by host_osd. */')
         change('static int create_swapchain(void) {', '#include "offscreen.inc"\nstatic int create_swapchain(void) {')
+        cpres='    if (s_cpres_w != src_w || s_cpres_h != src_h || s_cpres_rgba != rgba) {'
+        change(cpres,'''#ifdef AC1_FMV_WINDOW
+    if (!rgba && unity_direct_movie()) {
+        perf_snapshot_present();
+        return 1;
+    }
+#endif
+'''+cpres)
         change('s_sc_format = chosen.format;', 's_sc_format = chosen.format;\n    if (unity_create()) return 1;')
         change('    osd_staging_free();       /* host toast', '    if (unity) { destroy_swapchain(); unity_release(); }\n    osd_staging_free();       /* host toast')
         change('VkResult r = p_vkAcquireNextImageKHR', 'if (unity) img_idx = fr; else {\n    VkResult r = p_vkAcquireNextImageKHR')
@@ -97,7 +361,32 @@ extern "C" { int ac1_mission_wait = 0; }''')
         change('        vk_renderer_present_blank();\n}\n\nint vk_renderer_present_movie',
                '        vk_renderer_present_blank();\n    ac_vk_movie.pixels=NULL;\n}\n\nint vk_renderer_present_movie')
         change('    vk_osd_blit(cb, sc);','    mesh_finish(held.x,held.y,held.w,held.h,held.mode==1 && !held.force && !psx_host_ui_capture_active() && !psx_host_pause_depth());\n    vk_osd_blit(cb, sc);')
-        change('    menu_draw(cb, img_idx);','    menu_draw(cb, img_idx);\n    if (unity) { unity_submit(cb,sc,fr); return; }')
+        # Only actual menu render passes alter the image. The callback is
+        # installed for the entire session, including ordinary gameplay.
+        change('    vk_osd_blit(cb, sc);', """    ac_overlay=psx_host_ui_capture_active() || psx_host_pause_depth();
+    vk_osd_blit(cb, sc);""")
+        change('    ac_vk_movie.pixels=NULL; /* use the composited frame', '    ac_overlay=1;\n    ac_vk_movie.pixels=NULL; /* use the composited frame')
+        change('    menu_draw(cb, img_idx);', """    menu_draw(cb, img_idx);
+    if (unity) {
+        AcSkipView view={held.mode,held.x,held.y,held.mode==2?s_wide_w:held.w,held.h,
+            held.linear,held.mode==2?0:held.force,s_scale,s_aspect_num,s_aspect_den,s_wide_offset};
+        unity_submit(cb,sc,fr,view);
+        return;
+    }""")
+        change('    flush_cpu_upload();   /* displayed VRAM', '    ac_generated=generated;\n    flush_cpu_upload();   /* displayed VRAM')
+        # Mark both upload paths, canonical and wide drawing, surface
+        # replacement and clears. Writes to the other page can stay clean.
+        change('    s_perf_cur.blits++;', '    ac_visible_write(y,y+h-1);\n    s_perf_cur.blits++;')
+        change('        ac_visible_write(y,y+h-1);\n    s_perf_cur.blits++;',
+               '        ac_visible_write(y,y+h-1);\n        s_perf_cur.blits++;')
+        change('        s_wide_base[i] = base_x;', '        ac_history.valid=0;\n        s_wide_base[i] = base_x;')
+        change('static void clear_vram_image(void) {', 'static void clear_vram_image(void) {\n    ac_history.valid=0;')
+        for counter in ('geo_flushes','tex_flushes','wide_passes','wide_clears'):
+            marker='    s_perf_cur.'+counter+'++;'
+            args='y,y+h-1' if counter=='wide_clears' else 's_da_y1,s_da_y2'
+            change(marker, '    ac_visible_write('+args+');\n'+marker)
+    if src.name == 'vk_menu.inc':
+        change('    menu_frame.pass = menu_pass;', '    ac_overlay=1;\n    menu_frame.pass = menu_pass;')
     if src.name == 'psx_menu_provider.cpp':
         change('#include <cstdio>', '#include <cstdio>\n#include <cstdlib>\n#include <string>')
         change('Choose how OpenGL scales original movies.',
@@ -158,12 +447,102 @@ extern "C" { int ac1_mission_wait = 0; }''')
         contact_prior=profiles
         profiles+=('0x53e540a1u','0x20e1e9b5u')
         destinations=' && '.join('execution != '+p for p in profiles)
+        # 86e8c3989 gates release PGXP diagnostics. AC1 retains the same
+        # v11 machine layout, codegen and ABI. Only the two AC1 revisions
+        # have this entry and destination. Never accept a reverse migration.
+        quiet_ac1=('(entry == 0x80011e6cu && codegen == 0x6fd56f02u && '
+                   '(execution == 0x92e28484u || execution == 0xc2905d0bu))')
+        # The quiet PGXP history is also staged for generated Linux Project
+        # Phantasma players. Never extend the earlier AC1-only trial (92e28484).
+        quiet_pp=('(entry == 0x80011e94u && codegen == 0x6fd56f02u && '
+                  '(execution == 0xc2905d0bu || execution == 0xc867b7a9u))')
+        # Opening mode changes only host GPU submission and PGXP history.
+        # State layout, emitter and CPU clocks stay identical. The optional
+        # host state is never serialized and is invalidated on every load.
+        # Each generated receiver admits its own reviewed predecessors only.
+        film_ac1=('(entry == 0x80011e6cu && codegen == 0x6fd56f02u && '
+                  'execution == 0xceb7a4dau)')
+        film_pp=('(entry == 0x80011e94u && codegen == 0x6fd56f02u && '
+                 'execution == 0xb79a1726u)')
+        # Master adds a guarded timer wait to the previous Linux host.
+        # Only block-audio and machine-time source fingerprints changed.
+        # The v11 state, machine contracts and emitter are unchanged.
+        film_moa=('(entry == 0x80011d84u && codegen == 0x6fd56f02u && '
+                  'execution == 0x81739d13u)')
+        quiet_player='('+' || '.join((quiet_ac1,quiet_pp,film_ac1,film_pp,film_moa))+')'
+        destinations+=' && !'+quiet_player
         pairs=['h[8] == 0xb5399905u']
         for i,current in enumerate(profiles[1:],1):
             older=' || '.join('h[8] == '+p for p in (prior if i < len(contact_prior) else contact_prior)[:i])
             pairs.append(f'(execution == {current} && ({older}))')
         header=header.replace('execution != 0xbb2d7effu','('+destinations+')')
         header=header.replace('h[8] == 0xb5399905u','('+' || '.join(pairs)+')')
+        # The preload compiler changed only the offline root selection and
+        # publication policy. Cache folders must stay separate. The reviewed
+        # v11 slots still describe the same guest machine. Qualify BOTH the
+        # producing and receiving codegen and execution identities.
+        guard='codegen != 0xb493b3fau'
+        match='const int previous = h[4] == codegen && '
+        assert header.count(guard)==1 and header.count(match)==1
+        # These offline compilers share the same v11 machine layout. The final
+        # version selects primary images after the donor scan. Its canonical
+        # cache ID changes even though it writes the same save format.
+        mission_ids=('0xed069a3eu','0xd88a7120u','0x6fd56f02u')
+        mission_build='('+' || '.join('codegen == '+p for p in mission_ids)+')'
+        # Only earlier, explicitly reviewed mission builds migrate forward.
+        mission_upgrade=' || '.join(
+            f'(codegen == {dest} && h[4] == {src})'
+            for i,dest in enumerate(mission_ids) for src in mission_ids[:i])
+        receiving=('((codegen == 0x7f88aa51u && (execution == 0x53e540a1u || execution == 0x20e1e9b5u))'
+                   ' || ('+mission_build+' && execution == 0x53e540a1u))')
+        receiving='('+receiving+' || '+quiet_player+')'
+        header=header.replace(guard,'('+guard+' && !'+receiving+')')
+        old=' || '.join('h[8] == '+p for p in ('0xb5399905u',)+profiles)
+        # Upgrade the first preview's portable-call profile to the enhanced
+        # profile only. Do not teach the old build a reverse migration.
+        # The movie and mission selection changes only offline scheduling.
+        # Both first-preview producers used the same v11 machine layout.
+        upgrade=('(h[4] == 0x7f88aa51u && execution == 0x53e540a1u && '
+                 '(h[8] == 0x20e1e9b5u || ('+mission_build+' && h[8] == 0x53e540a1u)))'
+                 ' || (('+mission_upgrade+') && '
+                 'execution == 0x53e540a1u && h[8] == 0x53e540a1u)')
+        old_mission=' || '.join('h[4] == '+s for s in mission_ids)
+        upgrade+=(' || ('+quiet_player+' && ((h[4] == 0x7f88aa51u && '
+                  '(h[8] == 0x20e1e9b5u || h[8] == 0x53e540a1u)) || '
+                  '(('+old_mission+') && h[8] == 0x53e540a1u)))')
+        # The PP timer implementation changes the block-audio and machine-time
+        # source IDs together. Its earlier Linux slots keep the same v11 state.
+        upgrade+=(' || ('+quiet_pp+' && execution == 0xc867b7a9u && '
+                  'h[4] == codegen && h[8] == 0xc2905d0bu)')
+        # The first AC1-only trial omitted all receipts in release mode.
+        # The revised path keeps them for an active listener or full trace.
+        upgrade+=(' || ('+quiet_ac1+' && execution == 0xc2905d0bu && '
+                  'h[4] == codegen && h[8] == 0x92e28484u)')
+        upgrade+=(' || ('+film_ac1+' && h[4] == codegen && '
+                  '(h[8] == 0xc2905d0bu || h[8] == 0x92e28484u))')
+        upgrade+=(' || ('+film_pp+' && h[4] == codegen && '
+                  '(h[8] == 0xc2905d0bu || h[8] == 0xc867b7a9u))')
+        # That host shared a source digest with AC1. Require Master's entry.
+        upgrade+=(' || ('+film_moa+' && h[4] == codegen && h[8] == 0xceb7a4dau)')
+        if windows:
+            # Current x64 Windows and Linux builds are peers. The Linux
+            # opening and timer implementations have no extra v11 sections.
+            # Accept only their reviewed PGXP release headers in this Windows
+            # reader. Keep the Linux, older, debug and provider paths unchanged.
+            peers = (
+                ('80011e6c', 'c2905d0b', 'ceb7a4da'),  # AC1 US 1.0 and 1.1
+                ('80011e94', '53e540a1', 'b79a1726'),  # Project Phantasma
+                ('80011d84', '53e540a1', '81739d13'),  # Master of Arena
+            )
+            matched = ' || '.join(
+                f'(entry == 0x{game}u && execution == 0x{dest}u && h[8] == 0x{src_id}u)'
+                for game, dest, src_id in peers)
+            upgrade += (' || (codegen == 0x6fd56f02u && h[4] == codegen && '
+                        'h[2] == 0xc4daeb88u && h[5] == 0x20027u && (' + matched + '))')
+
+        header=header.replace(match,'const int previous = '+receiving+
+                              ' ? ((h[4] == 0xb493b3fau && ('+old+')) || '+upgrade+
+                              ') : h[4] == codegen && ')
         (out/'unity_compat.h').write_text(header)
         change('#include "ac_state_compat.h"','#include "unity_compat.h"')
     if src.name=='main.cpp':
@@ -223,7 +602,15 @@ static void unity_scale_frame(void);''')
         change('(crop[0] + w) / (float)VRAM_W, (crop[1] + h) / (float)VRAM_H','(crop[0]+w)*S / (float)(VRAM_W*unity_ceiling), (crop[1]+h)*S / (float)(VRAM_H*unity_ceiling)')
         change('static void vkb_init(uint16_t *vram)', '#include "vk-scale.inc"\nstatic void vkb_init(uint16_t *vram)')
     if src.name=='gpu_vk_renderer.c':
-        change('static int create_render_targets(void) {','#include "hd.h"\n#include "vk-hd.inc"\nstatic int create_render_targets(void) {')
+        change('static int create_render_targets(void) {','''#include "hd.h"
+#include "vk-hd.inc"
+extern void ac_preload_hd_pump(int (*)(const GpuHdTextureImage*));
+static int warm_vk_page(const GpuHdTextureImage* image) {
+    return hd_upload(image)!=0;
+}
+static int create_render_targets(void) {''')
+        change('uint32_t *out_idx, uint32_t *out_frame) {',
+               'uint32_t *out_idx, uint32_t *out_frame) {\n    ac_preload_hd_pump(warm_vk_page);')
         change('spv_geo_tex_frag, spv_geo_tex_frag_size','unity_spv, sizeof unity_spv')
         change('} TexPush;', '    int region[4], mode;\n} TexPush;')
         change('BLIT_DESC_RING + 2','BLIT_DESC_RING + 3 + UNITY_HD_MAX')
@@ -333,6 +720,73 @@ extern "C" { int ac_unity_disc_speed=1; }''')
         change('), 0.85f, 4.0f);', '), 0.90f, 4.0f);')
     
     if src.name=='main.cpp':
+        if not windows:
+            # A manual release can leave the wall pacer late after the audio
+            # bridge has refilled. Restrict recovery to live Vulkan PP fights.
+            declaration='static int sdl_audio_catchup_sink(int other_sink) {'
+            change(declaration, '''#if defined(__linux__) && defined(PSX_COMBAT_WAIT) && !defined(PSX_MASTER_WAIT) && defined(PSX_HAVE_VULKAN) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)
+#define AC_PP_AUDIO_RELEASE 1
+''' + (project/'Bridge/pp-release.inc').read_text() + '''
+static int sdl_audio_catchup_sink(int other_sink, bool manual, bool eligible) {
+    static AcAudioRelease release;
+#else
+''' + declaration + '''
+#endif''')
+            change('        state = PsxAudioCatchup{};', '''        state = PsxAudioCatchup{};
+#ifdef AC_PP_AUDIO_RELEASE
+        release = {};
+#endif''')
+            change('''    const double target_ms = s_drc.cfg.target_ms;
+    psx_sdl_audio_unlock(sdl_audio_device);
+    const int active = psx_audio_catchup_update(&state,''', '''    const double target_ms = s_drc.cfg.target_ms;
+#ifdef AC_PP_AUDIO_RELEASE
+    const bool recovering = manual || release.tracking();
+    const bool primed = recovering && s_drc.primed;
+    const double capacity = recovering && s_drc.cfg.source_rate > 0 && rab_push_limit_frames(&s_drc) > 0
+        ? 1000.0 * rab_push_limit_frames(&s_drc) / s_drc.cfg.source_rate : 0;
+#endif
+    psx_sdl_audio_unlock(sdl_audio_device);
+#ifdef AC_PP_AUDIO_RELEASE
+    if (recovering) {
+        if (!eligible || !ac_io || !g_vk_active || psx_audio_sync_enabled() ||
+            psx_netplay_active() || !ac_pp_draws_combat()) {
+            release = {};
+        } else {
+            s_frame_pacer.next_deadline = release.step(
+                s_frame_count, s_fmv_timeline_epoch, manual, g_turbo_audio_sink_active,
+                !manual && !other_sink && present_should_wall_pace(), primed,
+                SDL_GetPerformanceCounter(), s_frame_pacer.next_deadline,
+                SDL_GetPerformanceFrequency(), g_frame_period_ms, fill_ms, target_ms, capacity);
+        }
+    }
+#endif
+    const int active = psx_audio_catchup_update(&state,''')
+            change('''        const int catchup_audio_sink = sdl_audio_catchup_sink(
+            accelerated_audio_sink || accelerated_audio_mute || fmv_skip_active);''', '''        const int catchup_audio_sink = sdl_audio_catchup_sink(
+            accelerated_audio_sink || accelerated_audio_mute || fmv_skip_active
+#ifdef AC_PP_AUDIO_RELEASE
+            , manual_turbo_requested && g_fast_forward_audio,
+            quiet && ac1_mission_wait && !turbo_loads_active && !fmv_skip_active &&
+            !psx_bios_hle_boot_turbo_active() && !gpu_display_is_depth24()
+#endif
+            );''')
+            pump = 'static void sdl_audio_pump(bool discard_output = false) {'
+            change(pump, '#ifdef AC1_FMV_WINDOW\n'+(project/'Bridge/silent-boot.inc').read_text()+'#endif\n'+pump)
+            samples='    frames = host_frames;'
+            change(samples,samples+'''
+#ifdef AC1_FMV_WINDOW
+    static AcSilentBoot boot_audio;
+    const bool silent_prefix=!boot_audio.finished && boot_audio.inspect(sdl_audio_buf,frames,
+        !legacy && s_drc_ready && ac_io && psx_bios_hle_boot_turbo_active() &&
+        !psx_audio_sync_enabled() && !sio1_link_active && !psx_netplay_active() &&
+        !psx_selfcheck_resim_active() &&
+        (ac_preload_revision==10 || ac_preload_revision==11 ||
+         AcPreload::Combat::mapped(ac_preload_revision)));
+#endif''')
+            change('        rab_push(&s_drc, sdl_audio_buf, frames);','''#ifdef AC1_FMV_WINDOW
+        if (!silent_prefix || !boot_audio.filled(s_drc,frames))
+#endif
+            rab_push(&s_drc, sdl_audio_buf, frames);''')
         # Snapshot the callback's counters under the same device lock as rab_push.
         change('        rab_get_stats(&s_drc, &st);', '''        psx_sdl_audio_lock(sdl_audio_device);
         rab_get_stats(&s_drc, &st);
@@ -342,10 +796,176 @@ extern "C" { int ac_unity_disc_speed=1; }''')
     rab_get_stats(&s_drc, &st);
     *fill_ms = rab_fill_ms(&s_drc);
     psx_sdl_audio_unlock(sdl_audio_device);''')
+        if not windows:
+            change('    overlay_loader_get_load_timing(&overlay_load_us, &overlay_load_max_us,',
+                   '    unity_module_timing(&overlay_load_us, &overlay_load_max_us,')
+            change('static AcCheats::Session ac_cheats;', 'static AcCheats::Session ac_cheats;\nextern "C" int ac_pp_mounted_layout(void);\nextern "C" uint32_t memory_get_ram_bytes(void);')
+            # Bind the already verified toolchain and this exact compiler cache.
+            change('if (eff == OVERLAY_BACKEND_GCC && env_ac_cmd.empty() && game_id == "SCUS-94182") {',
+                   'if (eff == OVERLAY_BACKEND_GCC && env_ac_cmd.empty() && (game_id == "SCUS-94182" || game_id == "SLUS-00670" || game_id == "SLUS-01030")) {')
+            bind='                const auto signature = AcPreload::prepared_intro('
+            change(bind,'''                if (tk_present && ac_cmd == &built_gcc_cmd &&
+                    !std::getenv("AC1_RUNTIME_SCAN") &&
+                    (!std::getenv("AC1_PRECACHE") || std::strcmp(std::getenv("AC1_PRECACHE"),"0")))
+                    unity_prepare_missions(deferred_overlay_project_root,tk_dir,tk_py,source_stateio_file_sha256,
+                                           game_id=="SLUS-00670" ? AcPreload::Combat::pp :
+                                           game_id=="SLUS-01030" ? AcPreload::Combat::moa1 : 10u);
+'''+bind)
+            # Use a mapped request instead of replaying the previous session's
+            # entire capture when the user starts the game.
+            # Both revisions use the AC1 binary and compiler namespace.
+            # Choose the policy only after the reader has verified the disc.
+            change('                ac_preload_revision = revision;\n            }', '''                ac_preload_revision = revision;
+            }
+            unity_select_missions(ac_preload_revision);
+            // The initial directory scan runs before cold memory initialization,
+            // which clears the write-watch bitmap. Use the ordinary cache owner
+            // to register the validated ranges after a verified combat mount. A
+            // staged slot will later invalidate live proofs in its normal path.
+            const bool ppMount=game_id=="SLUS-00670" && ident.detected_serial==game_id &&
+                               ac_preload_revision==AcPreload::Combat::pp;
+            const bool masterMount=game_id=="SLUS-01030" &&
+                ((ac_preload_revision==AcPreload::Combat::moa1 && ident.detected_serial==game_id) ||
+                 (ac_preload_revision==AcPreload::Combat::moa2 && extraArena)) &&
+                ac_preload_revision==AcPreload::mountedRevision();
+            if ((ppMount || masterMount) && !rematch_session &&
+                !net_cfg.enabled && !sio1_link_active && !std::getenv("PSX_REPLAY_FILE") &&
+                !std::getenv("PSX_TAS_RESUME_STATE") && !overlay_loader_load_frozen() &&
+                !overlay_loader_session_interpreted_sealed() && memory_get_ram_bytes()==0x200000u &&
+                !unity_missions.table.folder.empty() && unity_missions.table.revision==ac_preload_revision) {
+                const int layout=masterMount ? 1 : ac_pp_mounted_layout();
+                if (layout==1 || layout==2) {
+                    const auto t0=SDL_GetPerformanceCounter();
+                    overlay_loader_rescan();
+                    std::fprintf(stderr,"[Loading] verified %s cache index refreshed in %.3f ms\\n",masterMount ? "Master" : "PP",
+                        (SDL_GetPerformanceCounter()-t0)*1000.0/SDL_GetPerformanceFrequency());
+                }
+            }''')
+            change('if (!prepared && std::filesystem::is_regular_file(captures_path, captures_ec)',
+                   'if (!prepared && !unity_has_schedule() && std::filesystem::is_regular_file(captures_path, captures_ec)')
+            change('        overlay_autocapture_tick();','''        if (unity_missions.policyRevision())
+            overlay_autocapture_set_gameplay(unity_missions.allowLiveCompile());
+        overlay_autocapture_tick();''')
+            change('static void ac_preload_step(const CPUState* cpu, uint32_t pc) {',
+                   '''// Called from the same guest thread at a clean interrupt boundary.
+// Restrict the two registration waits to the brief period after the pilot
+// dismisses the Raven test and before the first combat update.
+extern "C" int ac1_qualification_poll(void) {
+    return ac1_mission_wait && !sio1_link_active &&
+           (ac_preload_revision==10 || ac_preload_revision==11) &&
+           ac_preload_signals.step==AcPreload::Signals::Step::Testing;
+}
+
+static void unity_mission_entry();
+static void ac_preload_step(const CPUState* cpu, uint32_t pc) {''')
+            # Keep reverse transitions presentation-only. They never acquire
+            # a reader serial or participate in the mission entry barrier.
+            revision='static unsigned ac_preload_revision = 0;'
+            change(revision,revision+'\n'+(project/'Bridge/return.inc').read_text() + '''
+#ifdef AC1_FMV_WINDOW
+static void ac_opening_reset();
+#endif
+''')
+            # The optional cap skips one real guest field. Keep the first
+            # opening blank equal in duration at both display rates.
+            stage='static void depth24_stage_scanout('
+            blank='    s_d24_cutover_blank--;'
+            omit='''    if (ac_lock_30fps.load() && (s_frame_count & 1u) && !s_force_present_after_load &&
+        !manual_turbo_active && !turbo_loads_active && !fmv_skip_active &&
+        !psx_netplay_is_resimulating() && !psx_selfcheck_resim_active())
+        return ep;'''
+            if any(code.count(k)!=1 for k in (stage,blank,omit)):
+                raise ValueError('Check movie cut and frame cap guards together')
+            change(stage, '#ifdef AC1_FMV_WINDOW\n'+(project/'Bridge/movie-cut.inc').read_text()+'''
+static AcMovieCut ac_movie_cut;
+extern "C" unsigned ac_opening_cursor(void);
+#endif
+'''+stage)
+            change(blank,'''#ifdef AC1_FMV_WINDOW
+    extern uint64_t s_frame_count;
+    const bool capped=ac_io && ac_lock_30fps.load() && !s_force_present_after_load &&
+        !sio1_link_active && !psx_netplay_active() && !psx_selfcheck_resim_active() &&
+        (ac_preload_revision==10 || ac_preload_revision==11 ||
+         AcPreload::Combat::mapped(ac_preload_revision));
+    if (ac_movie_cut.reveal(s_d24_cutover_blank,s_frame_count,
+                            capped ? ac_opening_cursor() : 0u)) {
+        s_d24_cutover_blank=0;
+        return;
+    }
+#endif
+'''+blank)
+            change(omit,omit[:omit.index('\n        return ep;')]+''' {
+#ifdef AC1_FMV_WINDOW
+        if (s_d24_cutover_blank==1)
+            ac_movie_cut.omit(s_frame_count,ac_opening.blocked || ac_opening.stream ? 0u : ac_opening.last);
+#endif
+        return ep;
+    }''')
+            body='static NetplayVblankEpilogue sdl_vblank_present_body(void) {'
+            change(body,(project/'Bridge/movie.inc').read_text()+body)
+            detach='static void recomp_overlay_detach(void) {'
+            change(detach,'#ifdef AC1_FMV_WINDOW\n'+(project/'Bridge/movie-menu.inc').read_text()+'#endif\n'+detach)
+            check='    if (g_turbo_wait_sites)\n        // Reuse AC1'
+            change(check, '#ifdef AC1_FMV_WINDOW\n'+(project/'Bridge/boot-clock.inc').read_text()+'''    ac_opening.tick(quiet && !manual_turbo_requested);
+#endif
+'''+check)
+            for routine in ('ac_preload_cancel','ac_preload_disable'):
+                marker='static void '+routine+'() {'
+                change(marker,marker+'\n    unity_menu_return.reset();' + '''
+#ifdef AC1_FMV_WINDOW
+    ac_opening_reset();
+#endif
+''')
+            guard='if (!ac_preload_signals.awaitingControl()) return;'
+            change(guard,'unity_menu_return.acTick(ra);\n        '+guard+
+                   '\n        if (ra == 0x795c0) unity_mission_entry();')
+            # The menu callback lives outside the preload plan. It affects
+            # only Unity presentation and never starts a new preload.
+            sites='        for (uint32_t pc : AcPreload::sites) include(pc);'
+            change(sites,sites+'\n        include(UnityMenuReturn::incomeDone);')
+            lookup='    if (!AcPreload::candidates.contains(pos)) return;'
+            change(lookup,'''    if (pos==UnityMenuReturn::incomeDone && g_psx_ram && !sio1_link_active)
+        unity_menu_return.acResume(cpu->gpr[31]&0x1fffffffu);
+'''+lookup)
+            observed='    const auto e = ac_preload_signals.observe(ac_preload_revision,pos,ra,selected,latched,controlled);'
+            change(observed,observed+'\n    unity_menu_return.acEvent(e,pos,ra,ac_preload_signals.request);')
+            live='        if (!live || !AcPreload::loadingStatus() ||'
+            change(live,'        if (live==&AcHardLock::pp_mission && unity_menu_return.projectInterrupted &&\n'
+                   '            !AcPreload::loadingStatus()) unity_menu_return.projectTick();\n'+live)
+            gate='        AcPreload::dispatch(AcPreload::Event::Control,0);'
+            change(gate,'        unity_menu_return.projectControl(live==&AcHardLock::pp_mission, AcPreload::loadingStatus());\n'
+                   '        unity_mission_entry();\n'+gate)
+            change('static void runtime_perf_diag_tick() {',
+                   (project/'Bridge/loading.inc').read_text()+'\nstatic void runtime_perf_diag_tick() {')
+            change('    runtime_perf_diag_tick();', '    const auto mission_snapshot = unity_loading_sample(unity_menu_return.hint());\n    runtime_perf_diag_tick();')
+            # Keep the save-screen cadence, the fast-forward control and
+            # the disc clock intact. Accelerate only a visible mission load.
+            change('    bool save_loading = false;', '    bool save_loading = false, mission_loading = false;')
+            change('''    save_loading = g_turbo_wait_sites && !psx_netplay_active() &&
+        !psx_selfcheck_resim_active() && fntrace_is_game_started() &&
+        !gpu_display_is_depth24() && psx_title_loading();
+    if (save_loading) turbo_loads_active = 1;
+#endif
+    probe_turbo = turbo_loads_active;''',
+                   '''    const bool can_accelerate = (g_turbo_wait_sites || AcPreload::Combat::mapped(ac_preload_revision)) &&
+        !psx_netplay_active() &&
+        !psx_selfcheck_resim_active() && fntrace_is_game_started() && !gpu_display_is_depth24();
+    save_loading = can_accelerate && psx_title_loading();
+    mission_loading = can_accelerate && !save_loading && unity_mission_fast_load();
+    if (save_loading || mission_loading) turbo_loads_active = 1;
+#endif
+    unity_mission_tick(mission_snapshot,mission_loading);
+    probe_turbo = turbo_loads_active;''')
+            change('(turbo_loads_active && (save_loading || g_turbo_audio_sink_enabled))',
+                   '(turbo_loads_active && (save_loading || mission_loading || g_turbo_audio_sink_enabled))')
         change('static void runtime_perf_diag_tick() {',
                (project/'Bridge/performance.inc').read_text()+'\nstatic void runtime_perf_diag_tick() {')
         change('    runtime_perf_diag_tick();', '''    runtime_perf_diag_tick();
+#ifdef __linux__
+    unity_cache_status_sample(unity_missions.running!=UnityMissions::idle);
+#else
     unity_cache_status_sample();
+#endif
     if (g_runtime_perf.enabled && fps_telemetry_enabled())
         unity_perf_sample();''')
         change('                char osd[96];','                char osd[384];')
@@ -423,6 +1043,31 @@ static void fps_telemetry_toggle(void) {''')
             load_word(ram,0xAEA0) || load_word(ram,0xAEA4) || load_word(ram,0xAEA8)) return;
     } else if (vsync) {
         /* PsyQ""")
+        if not windows:
+            # The qualifier has two callers of the same guarded queue poll.
+            # Accept only their measured, stable compiled/interpreted periods.
+            # Keep the stock device deadline, original caller and queue checks.
+            wait_change("ra != 0x800517D8u || sp != 0x801FFE30u",
+                        "ra != 0x800517D8u || (sp != 0x801FFE30u && sp != 0x801FFE48u)")
+            wait_change("""        if (load_word(ram, 0x1FFE44) != 0x800553ECu ||
+            load_word(ram, 0x4A260) == load_word(ram, 0x4A264) ||
+            mission_words_hash(ram + 0x517C8, 26) != 0x98B331DEu ||
+            mission_words_hash(ram + 0x553E4, 5) != 0xAAF48524u ||""",
+                        """        const uint32_t parent = load_word(ram, (sp & 0x1fffffu) + 0x14);
+        if (sp == 0x801FFE30u && parent == 0x800553ECu) {
+            if (mission_words_hash(ram + 0x553E4, 5) != 0xAAF48524u) return;
+        } else {
+            extern int ac1_qualification_poll(void);
+            if (pc != 0x80029B40u || writes != 77 || (delta != 28 && delta != 51) ||
+                g_psx_guest_time_frozen || !ac1_qualification_poll()) return;
+            if (sp == 0x801FFE48u && parent == 0x800A41ECu) {
+                if (mission_words_hash(ram + 0xA41DC, 7) != 0x0C874174u) return;
+            } else if (sp == 0x801FFE30u && parent == 0x80096534u) {
+                if (mission_words_hash(ram + 0x96524, 7) != 0xDDEDA466u) return;
+            } else return;
+        }
+        if (load_word(ram, 0x4A260) == load_word(ram, 0x4A264) ||
+            mission_words_hash(ram + 0x517C8, 26) != 0x98B331DEu ||""")
         (out/'unity_wait.h').write_text(wait)
         change('#include PSX_TURBO_WAIT_HEADER','#include "unity_wait.h"')
     if src.name=='autocompile.c' and not windows:
@@ -492,6 +1137,19 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
         change('            g_frame_interpolation_fps = ls.frame_interp_fps;',
                '            unity_interpolation_preference=ls.frame_interp!=0;\n            g_frame_interpolation_fps = ls.frame_interp_fps;')
         change('SDL_PollEvent(&ev)', 'ac_poll(&ev)')
+        # Unity window close goes through the SDL shutdown path. Join the
+        # reader and stop the GL owner before static storage is released.
+        change('static void shutdown_runtime(void) {\n    psx_local_mouse_clear();',
+               'static void shutdown_runtime(void) {\n    if (ac_io) { ac_skip_summary(); ac_preload_disable(); }\n    psx_local_mouse_clear();')
+        change('    debug_server_shutdown();\n    if (g_vk_active) {',
+               '''    debug_server_shutdown();
+    if (ac_io && g_gl_active) {
+        gl_renderer_render_thread_stop();
+        recomp_overlay_detach();
+        gl_renderer_shutdown();
+        g_gl_active = false;
+    }
+    if (g_vk_active) {''')
         change('        if (host_pad_layer(&host_word, host_st, &host_lt, &host_rt))\n            return capture_host_layer_pad(out, host_word, host_st, guarded,\n                                          host_view);',
                """        if (host_pad_layer(&host_word, host_st, &host_lt, &host_rt)) {
             if (!host_view) ac_set_combat(false);
@@ -576,6 +1234,26 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
         entry='int main(int argc, char** argv) {'
         change(entry, (project/'entry.inc').read_text())
     if src.name=='gpu_gl_renderer.c':
+        # PSXRecomp 96f7c9b7d. Keep all authoritative dirty-region updates
+        # and the original ring whenever a listener or trace is active.
+        change('    GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];',
+               '''#if defined(PSX_NO_DEBUG_TOOLS) && defined(PSX_QUIET_DISPLAY_HISTORY) && PSX_QUIET_DISPLAY_HISTORY
+    extern _Atomic int ac1_quiet_gl_history;
+    if (!atomic_load_explicit(&ac1_quiet_gl_history, memory_order_relaxed))
+#endif
+    {
+        GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];''')
+        change('''    e->frame = (uint32_t)s_frame_count;
+    e->kind  = (uint8_t)kind;
+    e->x0 = (int16_t)x0; e->y0 = (int16_t)y0;
+    e->x1 = (int16_t)x1; e->y1 = (int16_t)y1;
+    s_coh_seq++;''',
+               '''        e->frame = (uint32_t)s_frame_count;
+        e->kind  = (uint8_t)kind;
+        e->x0 = (int16_t)x0; e->y0 = (int16_t)y0;
+        e->x1 = (int16_t)x1; e->y1 = (int16_t)y1;
+        s_coh_seq++;
+    }''')
         import json
         shared=(project/'Bridge/world-mip.inc').read_text()
         marker='    "vec4 hd_texel_filtered('
@@ -592,6 +1270,25 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
             ac_gl_movie=(AC1Movie){pixels,src_w,src_h,linear ? s_fmv_filter_cfg : 0};
     } else { ac_movie_stop(); gpu_fmv_hd_reset_tracking(); }""")
         change('    gl_present_swap();', '    gl_present_swap();\n    ac_gl_movie.pixels=NULL;')
+        change('typedef struct RthOvHdr {', 'typedef struct RthOvHdr {\n    AcSkipTiming skip;')
+        change('    hd.latency_frame=latency_ring_current_frame();',
+               '    hd.skip=ac_skip_timing();\n    hd.latency_frame=latency_ring_current_frame();')
+        change('    const int stale = rt_frames_ahead() >= 2 && !skipped_last;', """    const int ahead = rt_frames_ahead();
+    int stale = ahead >= 2 && !skipped_last;
+    if (ahead == 1 && !skipped_last) {
+        RthOvHdr frame;
+        memcpy(&frame, p, sizeof frame);
+        if (frame.skip.period)
+            stale = ac_skip_late_gl(frame.skip, ahead,
+                frame.needs_present || frame.has || frame.slide != 0.0f,
+                skipped_last, ac_last_picture(), SDL_GetPerformanceCounter());
+        if (stale) ac_skip_event(AC_SKIP_GL,frame.skip.turbo);
+    }""")
+        # The Unity pack buffer belongs to the composing GL context.
+        change('static GLuint s_raw_pbo = 0;',
+               'static void ac_gl_readback_close(void);\nstatic GLuint s_raw_pbo = 0;')
+        change('        if (s_raw_pbo) p_glDeleteBuffers(1, &s_raw_pbo);',
+               '        ac_gl_readback_close();\n        if (s_raw_pbo) p_glDeleteBuffers(1, &s_raw_pbo);')
         change('static void gl_window_swap(void) {', '#include "gl-direct.inc"\nstatic void gl_window_swap(int slot) {\n    ac_gl_capture(slot);')
         change('    gl_window_swap();', '    gl_window_swap(slot);')
         change('if (!s_pt_on) { gl_window_swap(); return; }',
@@ -603,6 +1300,846 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
             if old in code:
                 code = '#ifndef WIN32_LEAN_AND_MEAN\n#define WIN32_LEAN_AND_MEAN\n#endif\n#include <windows.h>\n' + code.replace(old,'(!MoveFileExA('+old[12:-1]+',MOVEFILE_REPLACE_EXISTING))')
     src.write_text(code)
+
+def pp_arithmetic_source(code):
+    """Specialize ADD/SUB half shadows only in the private PP target."""
+    unit = code.index("static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {")
+    start = code.index("        case 0x20: case 0x21:", unit)
+    stop = code.index("        default:", start)
+    block = code[start:stop]
+
+    def replace_once(old, new):
+        nonlocal block
+        if block.count(old) != 1:
+            raise ValueError("Review Phantasma PGXP arithmetic against the current framework")
+        block = block.replace(old, new)
+
+    # MOVE carries depth, projection and optional provenance. Keep the full
+    # snapshot of its one input, even in memory-only mode or a self-move.
+    replace_once("""            const PGXPTemp *a = gpr_shadow(rs, &ca);
+            const PGXPTemp *b = gpr_shadow(rt, &cb);
+""", "")
+    replace_once("const PGXPTemp *m = (rt == 0) ? a : b;",
+                 "const PGXPTemp *m = gpr_shadow(rt == 0 ? rs : rt, &ca);")
+    replace_once("""            if (!s_cpu_mode) { pv_reset(dst, result); return; }
+            /* add/sub: require at least one tracked component and halves
+             * that combined independently (no cross-half carry). */
+            if (!halves_independent(s1, s2, result, is_sub) ||
+                (!comp_tracked(a, s1, 0) && !comp_tracked(a, s1, 1) &&
+                 !comp_tracked(b, s2, 0) && !comp_tracked(b, s2, 1))) {
+                pv_reset(dst, result);
+                return;
+            }
+""", """            // A carry or borrow across halves cannot produce a precise pair.
+            if (!s_cpu_mode || !halves_independent(s1, s2, result, is_sub)) {
+                pv_reset(dst, result);
+                return;
+            }
+            // Arithmetic drops source tokens. Borrow the live register records
+            // until writing back. Only a register overwritten by rd needs saving.
+            const PGXPValue *a = rs ? &s_gpr[rs] : &kNoShadow;
+            const PGXPValue *b = &s_gpr[rt]; // rt == 0 was handled as MOVE above
+            if (!comp_tracked(a, s1, 0) && !comp_tracked(a, s1, 1) &&
+                !comp_tracked(b, s2, 0) && !comp_tracked(b, s2, 1)) {
+                pv_reset(dst, result);
+                return;
+            }
+            if (dst == a || dst == b) {
+                static_cast<PGXPValue&>(ca) = *dst;
+                if (dst == a) a = &ca;
+                if (dst == b) b = &ca;
+            }
+""")
+    return code[:start] + block + code[stop:]
+
+
+def stage_opening_operations(pgxp):
+    """Specialize the ordinary path. Keep tracking and checkpoint writes exact."""
+    from hashlib import sha256
+    if sha256(pgxp.encode()).hexdigest() != 'e3082eff849d6bf53b24314a82e95755cac8aa6e86f6c58cf42338e7f1308c8f':
+        raise ValueError('Check geometry operations against the selected framework')
+    def change(before, after):
+        nonlocal pgxp
+        if pgxp.count(before) != 1:
+            raise ValueError('Review the geometry operation at ' + before[:60])
+        pgxp = pgxp.replace(before, after)
+    change(r'''}
+
+static void note_store(uint32_t op, uint32_t reg, const PGXPValue *src,
+                       uint32_t addr, uint32_t value, const PGXPValue *dst) {
+#ifdef PSX_NO_DEBUG_TOOLS
+    if (ac1_unity_quiet_writes) return;
+#endif
+    if (!s_store_ring) return;
+    PGXPStoreRecord *r = &s_store_ring[s_store_seq % PGXP_STORE_RING_CAP];
+    r->seq = s_store_seq++;
+''', r'''}
+
+// Only a live trace needs to preserve the pre-validation value. The
+// ring, sequence, checkpoint, lineage and projection rules stay intact.
+static inline bool recording_store() {
+#ifdef PSX_NO_DEBUG_TOOLS
+    if (ac1_unity_quiet_writes) return false;
+#endif
+    return s_store_ring!=nullptr;
+}
+static void note_store(uint32_t op, uint32_t reg, const PGXPValue *src,
+                       uint32_t addr, uint32_t value, const PGXPValue *dst) {
+    if (!recording_store()) return;
+    PGXPStoreRecord *r = &s_store_ring[s_store_seq % PGXP_STORE_RING_CAP];
+    r->seq = s_store_seq++;
+''')
+    change(r'''static inline PGXPValue *pgxp_ptr_w(uint32_t addr) {
+    PGXPValue *pv = pgxp_ptr(addr);
+    ck_note(pv, addr);
+    return pv;
+}
+''', r'''static inline PGXPValue *pgxp_ptr_w(uint32_t addr) {
+    PGXPValue *pv = pgxp_ptr(addr);
+    if (s_ck_depth) ck_note(pv, addr);
+    return pv;
+}
+''')
+    change(r'''/* Drop whichever tracked halves no longer match the actual guest word; the
+ * depth belongs to the whole vertex, so any half going stale kills it too. */
+static inline void pv_validate(PGXPValue *pv, uint32_t actual) {
+    if (pv->gen != s_gen) return;
+    uint32_t diff = pv->value ^ actual;
+    if (diff) {
+        pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
+        source_set(pv, 0);
+    }
+    if ((pv->flags & PGXP_F_VX) && (diff & 0x0000FFFFu))
+        pv->flags &= (uint16_t)~(PGXP_F_VX | PGXP_F_DX | PGXP_F_VZ);
+''', r'''/* Drop whichever tracked halves no longer match the actual guest word; the
+ * depth belongs to the whole vertex, so any half going stale kills it too. */
+template<bool lineage = true>
+static inline void pv_validate(PGXPValue *pv, uint32_t actual) {
+    if (pv->gen != s_gen) return;
+    const uint32_t diff = pv->value ^ actual;
+    if (!diff) return;
+    pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
+    if (lineage) source_set(pv, 0);
+    if ((pv->flags & PGXP_F_VX) && (diff & 0x0000FFFFu))
+        pv->flags &= (uint16_t)~(PGXP_F_VX | PGXP_F_DX | PGXP_F_VZ);
+''')
+    change(r'''/* Mark a slot as "known word, no precision" — keeps `value` current so later
+ * half-merges stay keyed correctly. */
+static inline void pv_reset(PGXPValue *pv, uint32_t value) {
+    pv->x16 = 0; pv->y16 = 0; pv->z = 0;
+''', r'''/* Mark a slot as "known word, no precision" — keeps `value` current so later
+ * half-merges stay keyed correctly. */
+template<bool lineage = true>
+static inline void pv_reset(PGXPValue *pv, uint32_t value) {
+    pv->x16 = 0; pv->y16 = 0; pv->z = 0;
+''')
+    change(r'''    pv->value = value;
+    pv->gen = s_gen;
+    source_set(pv, 0);
+}
+
+''', r'''    pv->value = value;
+    pv->gen = s_gen;
+    if (lineage) source_set(pv, 0);
+}
+
+''')
+    change(r'''}
+
+extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
+                              uint32_t addr, uint32_t value) {
+    (void)cpu;
+    if (!g_pgxp_active) return;
+    ++s_hook_stats.load;
+    flush_plain_writes();
+    uint32_t rt = f_rt(instr);
+    if (rt == 0) return;
+''', r'''}
+
+template<bool lineage>
+static inline void load_extend_half(PGXPValue *dst,uint32_t addr,uint32_t value) {
+    PGXPValue *src = pgxp_ptr(addr);
+    int hi_half = (addr >> 1) & 1;
+    pv_reset<lineage>(dst, value);
+    /* The high half of the extended GPR is a known-exact constant
+     * (0/-1 for LH, 0 for LHU): track it so re-packing via sll/or in
+     * cpu-mode keeps working. */
+    dst->y16 = ((int32_t)value >> 16) << 16;
+    dst->flags = PGXP_F_VY;
+    if (src && src->gen == s_gen && !(src->flags & PGXP_F_UNCLAMPED)) {
+        uint32_t actual_half = (value & 0xFFFFu) << (hi_half ? 16 : 0);
+        uint32_t mask = hi_half ? 0xFFFF0000u : 0x0000FFFFu;
+        uint16_t want = hi_half ? PGXP_F_VY : PGXP_F_VX;
+        if ((src->flags & want) && ((src->value ^ actual_half) & mask) == 0) {
+            dst->x16 = hi_half ? src->y16 : src->x16;
+            dst->flags |= PGXP_F_VX;
+            if (src->flags & (hi_half ? PGXP_F_DY : PGXP_F_DX))
+                dst->flags |= PGXP_F_DX;
+        }
+    }
+}
+
+// Straight word transfer while lineage is absent and no render-pass journal
+// is open. A stale *source* word is validated in place, exactly like the full
+// path. Copy all 36 bytes, including the inactive projection and metadata.
+static inline void plain_transfer(PGXPValue *dst,PGXPValue *src,uint32_t value) {
+    if (!src || src->gen!=s_gen) { pv_reset<false>(dst,value); return; }
+    if (src->value!=value) pv_validate<false>(src,value);
+    *dst=*src;
+}
+#if defined(_MSC_VER)
+# define AC_MEMORY_SLOW __declspec(noinline)
+#elif defined(__clang__) || defined(__GNUC__)
+# define AC_MEMORY_SLOW __attribute__((noinline))
+#else
+# define AC_MEMORY_SLOW
+#endif
+
+static AC_MEMORY_SLOW void full_load(uint32_t instr, uint32_t addr, uint32_t value) {
+    uint32_t rt = f_rt(instr);
+    if (rt == 0) return;
+''')
+    change(r'''        PGXPValue *src = pgxp_ptr_w(addr);     /* validation may mutate it    */
+        if (src && src->gen == s_gen) {
+            pv_validate(src, value);
+            pv_copy(dst, src);
+        } else {
+            pv_reset(dst, value);
+''', r'''        PGXPValue *src = pgxp_ptr_w(addr);     /* validation may mutate it    */
+        if (src && src->gen == s_gen) {
+            if (!s_sources && src->value == value) {
+                *dst = *src;
+            } else {
+                pv_validate(src, value);
+                pv_copy(dst, src);
+            }
+        } else {
+            pv_reset(dst, value);
+''')
+    change(r'''    case 0x21:                                 /* LH                          */
+    case 0x25: {                               /* LHU                         */
+        PGXPValue *src = pgxp_ptr(addr);
+        int hi_half = (addr >> 1) & 1;
+        pv_reset(dst, value);
+        /* The high half of the extended GPR is a known-exact constant
+         * (0/-1 for LH, 0 for LHU): track it so re-packing via sll/or in
+         * cpu-mode keeps working. */
+        dst->y16 = ((int32_t)value >> 16) << 16;
+        dst->flags = PGXP_F_VY;
+        if (src && src->gen == s_gen && !(src->flags & PGXP_F_UNCLAMPED)) {
+            uint32_t actual_half = (value & 0xFFFFu) << (hi_half ? 16 : 0);
+            uint32_t mask = hi_half ? 0xFFFF0000u : 0x0000FFFFu;
+            uint16_t want = hi_half ? PGXP_F_VY : PGXP_F_VX;
+            if ((src->flags & want) && ((src->value ^ actual_half) & mask) == 0) {
+                dst->x16 = hi_half ? src->y16 : src->x16;
+                dst->flags |= PGXP_F_VX;
+                if (src->flags & (hi_half ? PGXP_F_DY : PGXP_F_DX))
+                    dst->flags |= PGXP_F_DX;
+            }
+        }
+        return;
+    }
+''', r'''    case 0x21:                                 /* LH                          */
+    case 0x25: {                               /* LHU                         */
+        load_extend_half<true>(dst,addr,value);
+        return;
+    }
+''')
+    change(r'''    default:                                   /* LB/LBU/LWL/LWR: untrackable */
+        pv_reset(dst, value);
+        return;
+    }
+}
+
+''', r'''    default:                                   /* LB/LBU/LWL/LWR: untrackable */
+        pv_reset(dst, value);
+        return;
+    }
+}
+
+extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
+                              uint32_t addr, uint32_t value) {
+    (void)cpu;
+    if (!g_pgxp_active) return;
+    ++s_hook_stats.load;
+    flush_plain_writes();
+    const uint32_t op=f_op(instr);
+    if ((op==0x23 || (op & ~4u)==0x21) && !s_sources && !s_ck_depth) {
+        const uint32_t rt=f_rt(instr);
+        if (!rt) return;
+        gpr_written(rt);
+        PGXPValue *dst=&s_gpr[rt];
+        if (op==0x23) plain_transfer(dst,pgxp_ptr(addr),value);
+        else load_extend_half<false>(dst,addr,value);
+        return;
+    }
+    full_load(instr,addr,value);
+}
+
+''')
+    change(r'''}
+
+extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
+                               uint32_t addr, uint32_t value) {
+    (void)cpu;
+    if (!g_pgxp_active) return;
+    ++s_hook_stats.store;
+    flush_plain_writes();
+    PGXPValue *dst = pgxp_ptr_w(addr);
+    if (!dst) return;
+''', r'''}
+
+static AC_MEMORY_SLOW void full_store(uint32_t instr, uint32_t addr, uint32_t value) {
+    PGXPValue *dst = pgxp_ptr_w(addr);
+    if (!dst) return;
+''')
+    change(r'''    switch (sop) {
+    case 0x2B: {                               /* SW                          */
+        PGXPValue before;
+        std::memset(&before, 0, sizeof before);
+        if (src) before = *src;
+        if (src && src->gen == s_gen) {
+            pv_validate(src, value);
+            pv_copy(dst, src);
+        } else {
+            pv_reset(dst, value);
+''', r'''    switch (sop) {
+    case 0x2B: {                               /* SW                          */
+        const bool record = recording_store();
+        PGXPValue before;
+        if (record && src) {
+            std::memset(&before, 0, sizeof before);
+            before = *src;
+        }
+        if (src && src->gen == s_gen) {
+            if (!s_sources && src->value == value) {
+                *dst = *src;
+            } else {
+                pv_validate(src, value);
+                pv_copy(dst, src);
+            }
+        } else {
+            pv_reset(dst, value);
+''')
+    change(r'''            }
+        }
+        note_store(0x2B, rt, src ? &before : nullptr, addr, value, dst);
+        return;
+    }
+''', r'''            }
+        }
+        if (record) note_store(0x2B, rt, src ? &before : nullptr, addr, value, dst);
+        return;
+    }
+''')
+    change(r'''        pv_kill(dst);
+        return;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+''', r'''        pv_kill(dst);
+        return;
+    }
+}
+
+extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
+                               uint32_t addr, uint32_t value) {
+    (void)cpu;
+    if (!g_pgxp_active) return;
+    ++s_hook_stats.store;
+    flush_plain_writes();
+    if (f_op(instr)==0x2b && !s_sources && !s_ck_depth && !s_cpu_mode && !recording_store()) {
+        PGXPValue *dst=pgxp_ptr(addr);
+        if (!dst) return;
+        const uint32_t rt=f_rt(instr);
+        plain_transfer(dst,rt ? &s_gpr[rt] : nullptr,value);
+        return;
+    }
+    full_store(instr,addr,value);
+}
+
+#undef AC_MEMORY_SLOW
+
+/* ------------------------------------------------------------------------- */
+''')
+    change(r'''        if (!dst) return;
+        PGXPValue *src = &s_gte[f_rt(instr)];
+        const PGXPValue before = *src;
+        if (src->gen == s_gen) {
+            pv_validate(src, value);
+''', r'''        if (!dst) return;
+        PGXPValue *src = &s_gte[f_rt(instr)];
+        const bool record = recording_store();
+        PGXPValue before;
+        if (record) before = *src;
+        if (src->gen == s_gen) {
+            pv_validate(src, value);
+''')
+    change(r'''            pv_reset(dst, value);
+        }
+        note_store(0x3A, f_rt(instr), &before, addr, value, dst);
+        return;
+    }
+''', r'''            pv_reset(dst, value);
+        }
+        if (record) note_store(0x3A, f_rt(instr), &before, addr, value, dst);
+        return;
+    }
+''')
+    change(r'''static inline int carry_field(PGXPValue *dst, const PGXPValue *src,
+                              uint32_t sval, uint32_t result, int hi_half) {
+    if (!half_exact(src, sval, hi_half)) return 0;
+    uint32_t sh = hi_half ? 16u : 0u;
+    if ((((sval ^ result) >> sh) & 0x7FFu) != 0) return 0;
+    /* Keep the precise offset from the operand's integer and rebase it on
+     * the result half's integer (equal field, flag bits may differ). */
+''', r'''static inline int carry_field(PGXPValue *dst, const PGXPValue *src,
+                              uint32_t sval, uint32_t result, int hi_half) {
+    uint32_t sh = hi_half ? 16u : 0u;
+    if (!src || (((sval ^ result) >> sh) & 0x7FFu) != 0) return 0;
+    if (!half_exact(src, sval, hi_half)) return 0;
+    /* Keep the precise offset from the operand's integer and rebase it on
+     * the result half's integer (equal field, flag bits may differ). */
+''')
+    change(r'''}
+
+static void alu_bitwise(PGXPValue *dst, const PGXPValue *a, uint32_t s1,
+                        const PGXPValue *b, uint32_t s2, uint32_t result) {
+    pv_reset(dst, result);
+    /* Prefer the operand that is a whole vertex, so a vertex ORed with flags
+     * keeps its depth even when the flag word happens to share a field. */
+    const PGXPValue *p = a; uint32_t pval = s1;
+    const PGXPValue *q = b; uint32_t qval = s2;
+    if (!has_depth(a) && has_depth(b)) { p = b; pval = s2; q = a; qval = s1; }
+    const PGXPValue *from[2] = { nullptr, nullptr };
+    for (int hi = 0; hi < 2; hi++) {
+        if (carry_field(dst, p, pval, result, hi))      from[hi] = p;
+        else if (carry_field(dst, q, qval, result, hi)) from[hi] = q;
+        else if (((hi ? result >> 16 : result) & 0xFFFFu) == 0) {
+            /* An exactly-zero half is an exact coordinate (the repack
+             * pattern ORs a shifted half into a zero half). */
+            if (hi) { dst->y16 = 0; dst->flags |= PGXP_F_VY; }
+            else    { dst->x16 = 0; dst->flags |= PGXP_F_VX; }
+        }
+    }
+    if (from[0] && from[0] == from[1])
+        keep_depth(dst, from[0], from[0] == p ? q : p);
+}
+
+static const PGXPValue kNoShadow = {};
+
+/* Snapshot a source GPR shadow: the destination may alias a source (in-place
+''', r'''}
+
+/* Compute the two lanes before writing the destination. This covers
+ * rd==rs, rd==rt and rt==rs without copying the projection or asking for
+ * source lineage on operations which always drop lineage. */
+template<bool immediate>
+static void alu_bitwise(PGXPValue *dst, const PGXPValue *a, uint32_t s1,
+                        const PGXPValue *b, uint32_t s2, uint32_t result) {
+    PGXPValue merged{};
+    if (!pv_live(a) && (immediate || !pv_live(b))) {
+        if (!(result & 0xFFFFu)) merged.flags |= PGXP_F_VX;
+        if (!(result >> 16)) merged.flags |= PGXP_F_VY;
+    } else {
+        const PGXPValue *p = a, *q = b;
+        uint32_t pval = s1, qval = s2;
+        if (!immediate && !has_depth(a) && has_depth(b)) {
+            p = b; pval = s2; q = a; qval = s1;
+        }
+        int from[2] = {};
+        for (int hi=0; hi<2; ++hi) {
+            if (carry_field(&merged,p,pval,result,hi)) from[hi]=1;
+            else if (!immediate && carry_field(&merged,q,qval,result,hi)) from[hi]=2;
+            else if (((result>>(16*hi)) & 0xffffu)==0)
+                merged.flags |= hi ? PGXP_F_VY : PGXP_F_VX;
+        }
+        if (from[0] && from[0]==from[1]) {
+            if (from[0]==1) keep_depth(&merged,p,immediate ? nullptr : q);
+            else keep_depth(&merged,q,p);
+        }
+    }
+    dst->x16=merged.x16; dst->y16=merged.y16; dst->z=merged.z;
+    dst->flags=merged.flags; dst->value=result; dst->gen=s_gen;
+    source_set(dst,0);
+}
+
+static const PGXPValue kNoShadow = {};
+static inline const PGXPValue *read_gpr_shadow(uint32_t r) {
+    return r ? &s_gpr[r] : &kNoShadow;
+}
+static inline void move_gpr_shadow(PGXPValue *dst,uint32_t r,uint32_t result) {
+    const PGXPValue *src=read_gpr_shadow(r);
+    if (src->gen!=s_gen) { pv_reset(dst,result); return; }
+    if (src!=dst) pv_copy(dst,src);
+    pv_validate(dst,result);
+}
+
+/* Snapshot a source GPR shadow: the destination may alias a source (in-place
+''')
+    change(r'''}
+
+static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2);
+
+extern "C" void psx_pgxp_region_materialize(struct CPUState *cpu, uint32_t mask,
+''', r'''}
+
+template<bool scalar> static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2);
+
+extern "C" void psx_pgxp_region_materialize(struct CPUState *cpu, uint32_t mask,
+''')
+    change(r'''    ++s_hook_stats.alu;
+    flush_plain_writes();
+    int dst = -1;
+    double v = 0.0;
+    const int has = s_cpu_mode && alu_scalar(instr, result, s1, s2, &dst, &v);
+    alu_halves(instr, result, s1, s2);
+    if (dst > 0 && dst < 34) {
+        if (has) sc_set(&s_gpr_s[dst], v, result);
+''', r'''    ++s_hook_stats.alu;
+    flush_plain_writes();
+    if (!s_cpu_mode) { alu_halves<false>(instr,result,s1,s2); return; }
+    int dst = -1;
+    double v = 0.0;
+    const int has = alu_scalar(instr, result, s1, s2, &dst, &v);
+    alu_halves<true>(instr, result, s1, s2);
+    if (dst > 0 && dst < 34) {
+        if (has) sc_set(&s_gpr_s[dst], v, result);
+''')
+    change(r'''}
+
+static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
+    uint32_t op = f_op(instr);
+    PGXPTemp ca, cb;
+''', r'''}
+
+template<bool scalar> static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
+    uint32_t op = f_op(instr);
+    PGXPTemp ca, cb;
+''')
+    change(r'''        if (funct == 0x11 || funct == 0x13) {  /* MTHI / MTLO                 */
+            PGXPValue *hl = &s_gpr[funct == 0x11 ? PGXP_REG_HI : PGXP_REG_LO];
+            if (s_cpu_mode && rs != 0 && s_gpr[rs].gen == s_gen) {
+                pv_validate(&s_gpr[rs], result);
+                pv_copy(hl, &s_gpr[rs]);
+''', r'''        if (funct == 0x11 || funct == 0x13) {  /* MTHI / MTLO                 */
+            PGXPValue *hl = &s_gpr[funct == 0x11 ? PGXP_REG_HI : PGXP_REG_LO];
+            if (scalar && rs != 0 && s_gpr[rs].gen == s_gen) {
+                pv_validate(&s_gpr[rs], result);
+                pv_copy(hl, &s_gpr[rs]);
+''')
+    change(r'''        case 0x12: {                           /* MFLO                        */
+            PGXPValue *hl = &s_gpr[funct == 0x10 ? PGXP_REG_HI : PGXP_REG_LO];
+            if (s_cpu_mode && hl->gen == s_gen) {
+                pv_validate(hl, result);
+                pv_copy(dst, hl);
+''', r'''        case 0x12: {                           /* MFLO                        */
+            PGXPValue *hl = &s_gpr[funct == 0x10 ? PGXP_REG_HI : PGXP_REG_LO];
+            if (scalar && hl->gen == s_gen) {
+                pv_validate(hl, result);
+                pv_copy(dst, hl);
+''')
+    change(r'''        case 0x04: case 0x06: case 0x07: {     /* SLLV / SRLV / SRAV          */
+            uint32_t sh = (funct < 4) ? f_shamt(instr) : (s2 & 31u);
+            const PGXPTemp *src = gpr_shadow(rt, &ca);
+            int right = (funct & 3u) != 0;
+            pv_reset(dst, result);
+            if (!s_cpu_mode || sh != 16 || src->gen != s_gen)
+                return;
+            if (!right) {                      /* << 16: low comp -> Y        */
+                if (comp_tracked(src, s1, 0)) {
+''', r'''        case 0x04: case 0x06: case 0x07: {     /* SLLV / SRLV / SRAV          */
+            uint32_t sh = (funct < 4) ? f_shamt(instr) : (s2 & 31u);
+            if (!scalar || sh != 16) {
+                pv_reset(dst, result);
+                return;
+            }
+            const PGXPTemp *src = gpr_shadow(rt, &ca);
+            int right = (funct & 3u) != 0;
+            pv_reset(dst, result);
+            if (src->gen != s_gen) return;
+            if (!right) {                      /* << 16: low comp -> Y        */
+                if (comp_tracked(src, s1, 0)) {
+''')
+    change(r'''        }
+        case 0x24: case 0x25: case 0x26: case 0x27: {  /* AND/OR/XOR/NOR     */
+            const PGXPTemp *a = gpr_shadow(rs, &ca);
+            const PGXPTemp *b = gpr_shadow(rt, &cb);
+            /* OR with $zero is the MOVE idiom: the whole shadow, depth too. */
+            if (funct == 0x25 && (rs == 0 || rt == 0)) {
+                const PGXPTemp *m = (rt == 0) ? a : b;
+                if (m->gen == s_gen) {
+                    pv_copy(dst, m);
+                    pv_validate(dst, result);
+                } else pv_reset(dst, result);
+                return;
+            }
+            alu_bitwise(dst, a, s1, b, s2, result);
+            return;
+        }
+        case 0x20: case 0x21:                  /* ADD / ADDU                  */
+        case 0x22: case 0x23: {                /* SUB / SUBU                  */
+            const PGXPTemp *a = gpr_shadow(rs, &ca);
+            const PGXPTemp *b = gpr_shadow(rt, &cb);
+            int is_sub = (funct == 0x22 || funct == 0x23);
+            /* MOVE idioms first - exact, so they run in both tiers. */
+            if (rt == 0 || (!is_sub && rs == 0)) {
+                const PGXPTemp *m = (rt == 0) ? a : b;
+                if (m->gen == s_gen) {
+                    pv_copy(dst, m);
+                    pv_validate(dst, result);
+                } else pv_reset(dst, result);
+                return;
+            }
+            if (!s_cpu_mode) { pv_reset(dst, result); return; }
+            /* add/sub: require at least one tracked component and halves
+             * that combined independently (no cross-half carry). */
+''', r'''        }
+        case 0x24: case 0x25: case 0x26: case 0x27: {  /* AND/OR/XOR/NOR     */
+            /* OR with $zero is the MOVE idiom: the whole shadow, depth too. */
+            if (funct == 0x25 && (rs == 0 || rt == 0)) {
+                move_gpr_shadow(dst, rt == 0 ? rs : rt, result);
+                return;
+            }
+            alu_bitwise<false>(dst,read_gpr_shadow(rs),s1,read_gpr_shadow(rt),s2,result);
+            return;
+        }
+        case 0x20: case 0x21:                  /* ADD / ADDU                  */
+        case 0x22: case 0x23: {                /* SUB / SUBU                  */
+            int is_sub = (funct == 0x22 || funct == 0x23);
+            /* MOVE idioms first - exact, so they run in both tiers. */
+            if (rt == 0 || (!is_sub && rs == 0)) {
+                move_gpr_shadow(dst, rt == 0 ? rs : rt, result);
+                return;
+            }
+            if (!scalar) { pv_reset(dst, result); return; }
+            const PGXPTemp *a = gpr_shadow(rs, &ca);
+            const PGXPTemp *b = gpr_shadow(rt, &cb);
+            /* add/sub: require at least one tracked component and halves
+             * that combined independently (no cross-half carry). */
+''')
+    change(r'''    if (dst_reg == 0) return;
+    PGXPValue *dst = &s_gpr[dst_reg];
+    const PGXPTemp *a = gpr_shadow(f_rs(instr), &ca);
+
+    switch (op) {
+    case 0x0F: {                               /* LUI: both halves exact      */
+''', r'''    if (dst_reg == 0) return;
+    PGXPValue *dst = &s_gpr[dst_reg];
+    switch (op) {
+    case 0x0F: {                               /* LUI: both halves exact      */
+''')
+    change(r'''    }
+    case 0x08: case 0x09: {                    /* ADDI / ADDIU                */
+        add_immediate_halves(dst, a, result, s1, f_simm(instr));
+        return;
+    }
+    case 0x0C: case 0x0D: case 0x0E: {         /* ANDI / ORI / XORI           */
+        uint32_t imm = instr & 0xFFFFu;
+        alu_bitwise(dst, a, s1, nullptr, imm, result);
+        /* ORI into a zero low half writes an exact constant there (the
+         * lui/ori and repack idioms). */
+''', r'''    }
+    case 0x08: case 0x09: {                    /* ADDI / ADDIU                */
+        const int32_t immediate = f_simm(instr);
+        if (!immediate) { move_gpr_shadow(dst,f_rs(instr),result); return; }
+        if (!scalar) { pv_reset(dst, result); return; }
+        const PGXPTemp *a = gpr_shadow(f_rs(instr), &ca);
+        add_immediate_halves(dst, a, result, s1, immediate);
+        return;
+    }
+    case 0x0C: case 0x0D: case 0x0E: {         /* ANDI / ORI / XORI           */
+        uint32_t imm = instr & 0xFFFFu;
+        alu_bitwise<true>(dst,read_gpr_shadow(f_rs(instr)),s1,nullptr,imm,result);
+        /* ORI into a zero low half writes an exact constant there (the
+         * lui/ori and repack idioms). */
+''')
+    if sha256(pgxp.encode()).hexdigest() != '7878093845861f550d524dc3f04f4bd5212f8661fb9f63df5d22e6e193ec0e3a':
+        raise ValueError('Review geometry source and save compatibility together')
+    return pgxp
+
+
+def stage_movie_precision(source,pgxp):
+    """Separate Linux enhanced movie policy. Hash the selected sources normally."""
+    folder=source/'psxrecomp/runtime/src'
+    out=folder/'opening'
+    out.mkdir(exist_ok=True)
+    def pair(s,marker,repl):
+        if s.count(marker)!=1:
+            raise ValueError('Check opening precision hook: '+marker)
+        return s.replace(marker,repl)
+    def start(s,marker,body):
+        if s.count(marker)!=1:
+            raise ValueError('Check opening precision entry: '+marker)
+        at=s.index('{',s.index(marker))+1
+        return s[:at]+'\n    '+body+s[at:]
+    m='static inline void recompute_active(void) {'
+    pgxp=pair(pgxp,m,'static int s_opening_only=0;\n'+m)
+    pgxp=pair(pgxp,'((s_enabled || s_source_tracking) && s_suppress == 0)',
+              '((s_enabled || s_source_tracking) && s_suppress == 0 && !s_opening_only)')
+    m='    if (s_suppress != 0) { s_deferred_invalidate = 1; return; }'
+    pgxp=pair(pgxp,m,m+'\n    if (s_opening_only) { s_opening_only=0; recompute_active(); }')
+    for func in ('pgxp_set_cpu_mode','pgxp_set_preserve_projection','pgxp_set_culling'):
+        pgxp=start(pgxp,'void '+func+'(int enabled)',
+                   'if (enabled && s_opening_only) pgxp_invalidate_all();\n   ')
+    m='static int ck_in_pass(void) { return s_ck_depth != 0; }'
+    pgxp=pair(pgxp,m,m+'\n\n'+(project/'Bridge/movie-precision.inc').read_text())
+    for func in ('pgxp_gte_push_sxy','pgxp_gte_mvmva'):
+        pgxp=start(pgxp,'void '+func+'(','if (s_opening_only) ac_opening_precision(0);')
+    gpu=(folder/'gpu.c').read_text()
+    m='static void gpu_reset_state(int clear_vram) {'
+    gpu=pair(gpu,m,'extern int ac_opening_precision(int);\n'+m+'\n    ac_opening_precision(0);')
+    m='    if (new_depth != display_depth) {'
+    gpu=pair(gpu,m,m+'\n        ac_opening_precision(0);')
+    (out/'gpu.c').write_text(gpu)
+    (out/'pgxp.cpp').write_text(stage_opening_operations(pgxp))
+
+
+def stage_ac1_pgxp(source):
+    """Apply 86e8c3989 to selected players and their execution manifests."""
+    root=source/'psxrecomp'
+    runtime=root/'runtime'
+    code=(runtime/'src/pgxp.cpp').read_text()
+    # In this fork a release can start the diagnostic listener. The CPU
+    # writes PGXP records on the same thread that samples the policy once
+    # per frame. Keep the ring allocation for a later listener or trace.
+    marker='extern "C" void pgxp_note_triangle_detail('
+    if code.count(marker)!=1:
+        raise ValueError('Check PGXP triangle history entry')
+    code=code.replace(marker,'''#ifdef PSX_NO_DEBUG_TOOLS
+extern "C" int ac1_unity_quiet_writes;
+#endif
+'''+marker)
+    for signature in (marker, 'static void note_store(', 'static void note_word_miss('):
+        if code.count(signature)!=1:
+            raise ValueError(f'Check PGXP diagnostics in {signature}')
+        start=code.index('{\n',code.index(signature))+2
+        code=code[:start]+'''#ifdef PSX_NO_DEBUG_TOOLS
+    if (ac1_unity_quiet_writes) return;
+#endif
+'''+code[start:]
+    (runtime/'src/ac1_pgxp.cpp').write_text(code)
+    stage_movie_precision(source,code)
+    (runtime/'src/pp_pgxp.cpp').write_text(pp_arithmetic_source(code))
+
+    # The same source must be selected for compilation, the shared contract
+    # and every precision family. Keep the original for all other targets.
+    original='"${PSXRECOMP_ROOT}/runtime/src/pgxp.cpp"'
+    runtime_build=runtime/'runtime.cmake'
+    text=runtime_build.read_text()
+    marker='    add_executable(${target}\n        ${PSXRECOMP_RUNTIME_SOURCES}'
+    if text.count(marker)!=1 or text.count(original)!=1:
+        raise ValueError('Check PGXP source selection in runtime.cmake')
+    text=text.replace(original,'"${_runtime_pgxp}"')
+    text=text.replace(marker,'''    set(_runtime_pgxp "${PSXRECOMP_ROOT}/runtime/src/pgxp.cpp")
+    if(target STREQUAL "psx-armored-core" OR
+       ((target STREQUAL "psx-project-phantasma" OR target STREQUAL "psx-master-of-arena")
+        AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        AND CMAKE_BUILD_TYPE STREQUAL "Release" AND PSXRT_GAME_GENERATED_DISPATCH_C
+        AND NOT PSXRT_COSIM AND NOT PSX_DEBUG_TOOLS AND NOT PSXRECOMP_FORCE_SETUP_HOST))
+        list(REMOVE_ITEM PSXRECOMP_RUNTIME_SOURCES "${_runtime_pgxp}")
+        set(_runtime_pgxp "${PSXRECOMP_ROOT}/runtime/src/ac1_pgxp.cpp")
+        set(_opening_window OFF)
+        if(AC1_FMV_WINDOW AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+           AND PSXRT_GAME_GENERATED_DISPATCH_C AND PSX_EXECUTION_PROFILE STREQUAL "ENHANCED"
+           AND NOT PSXRT_COSIM AND NOT PSX_DEBUG_TOOLS AND NOT PSXRECOMP_FORCE_SETUP_HOST
+           AND NOT PSX_BLOCK_AUDIO AND NOT PSX_OBSERVATION_TIME AND NOT PSXRT_ORACLE)
+            if(AC1_PP_LAZY_PGXP)
+                message(FATAL_ERROR "Use one precision experiment at a time")
+            endif()
+            set(_opening_window ON)
+            # Scoped to this generated game target. The standard, Windows,
+            # and setup-only targets retain their normal configuration.
+            set(PSX_DIRECT_GUEST_MEMORY ON)
+            if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+                include(CheckIPOSupported)
+                check_ipo_supported(RESULT _ac_ipo_ok LANGUAGES C CXX)
+                if(_ac_ipo_ok)
+                    set(PSX_RUNTIME_IPO ON)
+                endif()
+            endif()
+            set(_runtime_pgxp "${PSXRECOMP_ROOT}/runtime/src/opening/pgxp.cpp")
+            list(REMOVE_ITEM PSXRECOMP_RUNTIME_SOURCES "${PSXRECOMP_ROOT}/runtime/src/gpu.c")
+            list(APPEND PSXRECOMP_RUNTIME_SOURCES "${PSXRECOMP_ROOT}/runtime/src/opening/gpu.c")
+        endif()
+        list(APPEND PSXRECOMP_RUNTIME_SOURCES "${_runtime_pgxp}")
+        if((target STREQUAL "psx-project-phantasma" OR target STREQUAL "psx-master-of-arena")
+            AND PSX_EXECUTION_PROFILE STREQUAL "ENHANCED"
+            AND NOT PSX_BLOCK_AUDIO AND NOT PSX_OBSERVATION_TIME AND NOT PSXRT_ORACLE)
+            if(AC1_PP_LAZY_PGXP AND target STREQUAL "psx-project-phantasma")
+                list(REMOVE_ITEM PSXRECOMP_RUNTIME_SOURCES "${_runtime_pgxp}")
+                set(_runtime_pgxp "${PSXRECOMP_ROOT}/runtime/src/pp_pgxp.cpp")
+                list(APPEND PSXRECOMP_RUNTIME_SOURCES "${_runtime_pgxp}")
+            endif()
+            if(target STREQUAL "psx-master-of-arena")
+                set(_combat_clock "${PSXRECOMP_ROOT}/runtime/src/master-of-arena")
+            else()
+                set(_combat_clock "${PSXRECOMP_ROOT}/runtime/src/project-phantasma")
+            endif()
+            foreach(_file psx_cycles.c interrupts.c)
+                list(REMOVE_ITEM PSXRECOMP_RUNTIME_SOURCES "${PSXRECOMP_ROOT}/runtime/src/${_file}")
+                list(APPEND PSXRECOMP_RUNTIME_SOURCES "${_combat_clock}/${_file}")
+            endforeach()
+        endif()
+    endif()
+'''+marker)
+    marker='    target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode)'
+    if text.count(marker)!=1:
+        raise ValueError('Check runtime target links')
+    text=text.replace(marker,marker+'''
+    if(_opening_window)
+        target_compile_definitions(${target} PRIVATE AC1_FMV_WINDOW=1)
+    endif()
+    if(_combat_clock)
+        target_compile_definitions(${target} PRIVATE PSX_COMBAT_WAIT=1)
+        if(target STREQUAL "psx-master-of-arena")
+            target_compile_definitions(${target} PRIVATE PSX_MASTER_WAIT=1)
+        endif()
+    endif()''')
+    runtime_build.write_text(text)
+    # Keep the shared precision recipes untouched. Include the exact source
+    # selected for this target before validating and hashing contract files.
+    manifest=root/'cmake/psx_execution_profile.cmake'
+    text=manifest.read_text()
+    marker='    foreach(_source IN LISTS _selected I_CONTRACT_FILES)\n'
+    if text.count(marker)!=1:
+        raise ValueError('Check execution contract inputs')
+    manifest.write_text(text.replace(marker,marker+'''        if(DEFINED _runtime_pgxp AND _source STREQUAL "${PSXRECOMP_ROOT}/runtime/src/pgxp.cpp")
+            set(_source "${_runtime_pgxp}")
+        elseif(_combat_clock AND (_source STREQUAL "${PSXRECOMP_ROOT}/runtime/src/psx_cycles.c"
+            OR _source STREQUAL "${PSXRECOMP_ROOT}/runtime/src/interrupts.c"))
+            get_filename_component(_clock_name "${_source}" NAME)
+            set(_source "${_combat_clock}/${_clock_name}")
+        endif()
+'''))
+
+def stage_combat_wait(source,title,header,sites):
+    """Compile and hash the measured title-specific timer path together."""
+    runtime=source/'psxrecomp/runtime/src'
+    target=runtime/title
+    target.mkdir(exist_ok=True)
+    # The wait helper itself is part of the generated TU. Every edit therefore
+    # participates in both the audio and machine-time manifest fingerprints.
+    helper=(source/'games'/title/header).read_text().replace('#pragma once\\\n','')
+    guard='#if defined(PSX_TURBO_WAIT_HEADER) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)'
+    for name in ('psx_cycles.c','interrupts.c'):
+        code=(runtime/name).read_text()
+        if code.count(guard)!=1:
+            raise ValueError(f'Check {name} poll guard')
+        code=code.replace(guard,guard.replace('PSX_TURBO_WAIT_HEADER','PSX_COMBAT_WAIT'))
+        if name=='psx_cycles.c':
+            if code.count('#include "unity_wait.h"')!=1:
+                raise ValueError('Check the title timer include')
+            code=code.replace('#include "unity_wait.h"',helper)
+            code=code.replace('#include "psx_device_observation.inc"','#include "../psx_device_observation.inc"')
+        else:
+            start=code.index('        if (!np_active && (wait_pc == 0x80028EF4u')
+            end=code.index('            extern void psx_title_load_wait(',start)
+            condition=' || '.join(f'wait_pc==0x{pc:08X}u' for pc in sites)
+            code=code[:start]+f'        if (!np_active && ({condition})) {{\\\n'+code[end:]
+        (target/name).write_text(code)
+
 
 def prepare(source,windows=False):
     if not __debug__:
@@ -627,15 +2164,19 @@ def prepare(source,windows=False):
     config=config.replace('    unset(_PSX_SDL3_HINTS)', """    unset(CMAKE_DISABLE_FIND_PACKAGE_SDL3)
     unset(_PSX_SDL3_HINTS)""")
     build.write_text(config)
+    stage_ac1_pgxp(source)
     runtime=source/'psxrecomp/runtime/src'
     ui=source/'recomp-ui/src'
-    for name in ('debug_server.c','mod_runtime.cpp','main.cpp','gpu_vk_renderer.c','gpu_gl_renderer.c','savestate.c',
+    for name in ('debug_server.c','mod_runtime.cpp','main.cpp','gpu_render.c','gpu_hd_textures.cpp','gpu_vk_renderer.c','vk_menu.inc','gpu_gl_renderer.c','savestate.c',
                  'autocompile.c','psx_cycles.c','interrupts.c','memcard.c','pgxp_session.cpp'):
         patch(source,runtime/name,windows)
+    if not windows:
+        stage_combat_wait(source,'project-phantasma','project_wait.h',(0x80055644,0x800566C4))
+        stage_combat_wait(source,'master-of-arena','master_wait.h',(0x8005D2CC,0x8005E2D0))
     for name in ('psx_menu_provider.cpp','psx_menu_provider_imgui.cpp'):
         patch(source,ui/'consoles/psx'/name,windows)
     patch(source,ui/'common/backends/imgui/runtime_ui_imgui.cpp',windows)
-    for name in ('input.inc','gl-direct.inc','offscreen.h','offscreen.inc','readback.inc','triangles.inc','vk-scale.inc','vk-hd.inc'):
+    for name in ('input.inc','gl-direct.inc','frame-skip.h','frame-wait.h','offscreen.h','offscreen.inc','readback.inc','vk-host.inc','triangles.inc','vk-scale.inc','vk-hd.inc'):
         shutil.copyfile(project/'Bridge'/name,runtime/name)
     shutil.copyfile(project/'hd.h',runtime/'hd.h')
 

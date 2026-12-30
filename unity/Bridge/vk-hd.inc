@@ -160,7 +160,36 @@ static unsigned hd_upload(const GpuHdTextureImage *a) {
     if (!hd_count) fprintf(stdout,"AC1Unity: Vulkan HD replacement uploaded %ux%u\n",a->width,a->height);
     return ++hd_count;
 }
+#if defined(__linux__) && defined(PSX_COMBAT_WAIT) && defined(PSX_HAVE_VULKAN) && defined(PSX_NO_DEBUG_TOOLS)
+#define AC1_VK_FRAME_GUARD 1
+// A full readback establishes a common starting image. Only defer
+// subsequent reads while GPU drawing is confined to the two 320x240
+// buffers. CLUTs and texture pages are allowed to alias those buffers.
+static int ac_vk_frame_known, ac_vk_frame_deferred;
+static int ac_vk_frame_bounds(int x1,int y1,int x2,int y2) {
+    return x1>=0 && y1>=0 && x1<=x2 && y1<=y2 && x2<320 && y2<480;
+}
+// A clip change by itself never changes a pixel. Use the same clipped
+// primitive and blit bounds as the pack pass. Never wait inside a flush.
+static void ac_vk_frame_write(int x1,int y1,int x2,int y2) {
+    if (ac_vk_frame_known && x1<=x2 && y1<=y2 && !ac_vk_frame_bounds(x1,y1,x2,y2))
+        ac_vk_frame_known=0;
+}
+static int ac_vk_frame_query(uint16_t page,uint16_t cx,uint16_t cy) {
+    const unsigned depth=(page>>7)&3u;
+    const unsigned x=(page&15u)*64u;
+    // Wrapped pages cannot read wrapped CPU texels. Duck rejects such
+    // pages before lookup, Beetle matches upload metadata, and composition
+    // rejects an out-of-range last word. A wrapping palette still matters.
+    if (depth>2 || x<320) return 1;
+    return depth<2 && cy<480 && (cx<320 || cx+(depth ? 256u : 16u)>1024);
+}
+#endif
 static void hd_select(uint16_t page,uint16_t cx,uint16_t cy,const int *limits,int semi) {
+#ifdef AC1_VK_FRAME_GUARD
+    if (ac_vk_frame_deferred && (!ac_vk_frame_known || ac_vk_frame_query(page,cx,cy)))
+        ensure_cpu();
+#endif
     GpuHdTextureImage a={0};
     unsigned i=0;
     if (gpu_hd_textures_replacements_enabled() &&

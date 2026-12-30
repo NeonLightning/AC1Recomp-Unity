@@ -13,6 +13,13 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 GAMES = ('armored-core', 'project-phantasma', 'master-of-arena')
+# Managed setup copies only indexed files into its writable project.
+MISSION_INPUTS = ('scripts/precompile_cache.py', 'scripts/ac1_overlay_plan.json',
+                  'scripts/ac1_combat.txt', 'scripts/pp_compiler.py', 'scripts/pp_overlay_plan.json',
+                  'scripts/moa_compiler.py', 'scripts/moa_overlay_plan.json')
+# Public links in README.md must also resolve in a clean source export.
+PLAYER_GUIDES = ('building.md', 'cheats.md', 'controls.md', 'replacements.md', 'saves.md',
+                 'setup.md', 'troubleshooting.md', 'undub.md', 'video.md')
 HOSTS = ('AC1', 'ArmoredCoreProjectPhantasma', 'ArmoredCoreMasterOfArena')
 MARKER = b'This executable is the first-run setup host'
 SERIAL = re.compile(r'(?:SCUS|SLUS|SLES|SCES|SLPS|SCPS)[_-]\d{3}[.]?\d{2}', re.I)
@@ -85,12 +92,30 @@ def export(dest, public):
             dst=dest/'unity'/name
             dst.parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(src,dst)
+        peer_test = ROOT/'unity/test_slot_peers.py'
+        if peer_test.is_file() and not peer_test.is_symlink():
+            shutil.copy2(peer_test, dest/'unity/test_slot_peers.py')
     # Only project and SDK sources. Never walk an installation or compiler output.
     for p in tracked(True):
         rel=p.as_posix()
-        if rel != 'LINK-VS.md' and p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
+        if p.parts[0] == 'docs' and (len(p.parts) != 2 or p.name not in PLAYER_GUIDES):
+            continue
+        note = p.name.lower()
+        if (note in {'agent.md', 'agents.md', 'skill.md', 'skills.md', 'claude.md', 'handoff.md'}
+                or note.endswith(('-agent.md', '_handoff.md'))
+                or rel.startswith('psxrecomp/accuracy/') or rel == 'psxrecomp/tools/mdec_pin/FINDING.md'):
+            continue
+        if rel != 'LINK-VS.md' and p.parts[0] not in {'assets','docs','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
                               'CMakeLists.txt','README.md','UI_ASSETS.md','VERSION','framework_pins.txt',
                               'recomplauncher.json','.recomp.json','.gitignore','.github'}:
+            continue
+        # Keep the private measurement tools and their local cache inputs out
+        # of both SDK and source exports, even in a dirty development tree.
+        if (p.parts[0] == 'scripts' and not (public and p.name == 'test_ac_preload_hd.cpp')
+                and (p.name.startswith((
+                'scan_', 'test_scan_', 'SCAN_', 'test_ac_preload', 'test_preload_'))
+                or p.name in {'RUNTIME_SCAN.md', 'ac1_cache.json', 'runtime_scan.inc', 'runtime_scan.py',
+                              'build_scan_runtime.sh', 'test_precompile_offline.sh', 'test_setup_overlays.py', 'test_mission_entry.cpp'})):
             continue
         if not public and rel in {'scripts/Launcher-Wine.sh','scripts/Launcher.sh','scripts/Link-VS.sh'}:
             continue
@@ -105,7 +130,7 @@ def export(dest, public):
         if p.suffix.lower() in {'.pyc','.exe','.dll','.so','.o','.elf','.log','.zip','.appimage'}:
             continue
         if p.parts[0]=='games' and (len(p.parts)<3 or p.parts[1] not in GAMES or
-            '/'.join(p.parts[2:]) not in {'catalog_identity.json','codegen_setup.c','codegen_setup.h','mission_wait.h',
+            '/'.join(p.parts[2:]) not in {'catalog_identity.json','codegen_setup.c','codegen_setup.h','mission_wait.h','project_wait.h','master_wait.h',
             'game.toml','game_options.toml','psx_symbols.h','seeds/ghidra_funcs.txt','symbols.toml'}):
             continue
         src=ROOT/p
@@ -114,7 +139,12 @@ def export(dest, public):
         target=dest/p
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(src,target)
-    for name in ('CMakeLists.txt','assets/ac1.png','psxrecomp/bios/openbios.bin','psxrecomp/psxrecomp_cli.py'):
+    if public:
+        for guide in PLAYER_GUIDES:
+            if not (dest/'docs'/guide).is_file():
+                sys.exit('Missing player guide '+guide)
+    for name in ('CMakeLists.txt','assets/ac1.png','psxrecomp/bios/openbios.bin','psxrecomp/psxrecomp_cli.py',
+                 *MISSION_INPUTS):
         if not (dest/name).is_file():
             sys.exit('Missing setup input '+name)
 
@@ -166,10 +196,15 @@ def check_archive(path):
         if win and 'Launcher-Wine.sh' not in files:
             sys.exit('Missing Wine launcher')
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
+                     *MISSION_INPUTS,
                      'scripts/undub.py','scripts/dump_fmvs.py','psxrecomp/runtime/src/undub.hpp',
                      'launcher/native_analog.hpp','launcher/hard_lock.hpp','psxrecomp/runtime/src/ac_movies.h',
                      'psxrecomp/runtime/src/ac_pack_paths.hpp',
+                     'psxrecomp/runtime/src/frame-skip.h',
                      'psxrecomp/runtime/src/ac_live_menu.inc','psxrecomp/runtime/include/ac_menu_options.hpp','psxrecomp/runtime/include/ac_state_compat.h',
+                     'psxrecomp/runtime/include/ac_pp_save_layout.h',
+                     'psxrecomp/runtime/src/ac_preload_combat.hpp','psxrecomp/runtime/src/ac_preload_pp.hpp',
+                     'psxrecomp/runtime/src/ac_preload_moa.hpp',
                      'psxrecomp/runtime/include/ac_vs.hpp',
                      'launcher/music.inc','launcher/music_titles.hpp','psxrecomp/runtime/src/music.hpp',
                      'psxrecomp/runtime/src/music_xa.h','psxrecomp/runtime/src/music_decoder.c',
@@ -196,6 +231,9 @@ def check_archive(path):
             entry = files[name]
             return package.read(entry) if win else package.extractfile(entry).read()
         index = json.loads(contents('setup-files.json'))
+        for name in MISSION_INPUTS:
+            if index.get(name) != hashlib.sha256(contents(name)).hexdigest():
+                sys.exit('Missing or changed mission schedule input '+name)
         if not win:
             tools = ('bin/clang','bin/clang++','bin/ld.lld','bin/cmake','bin/ninja',
                      'bin/llvm-ar','bin/llvm-ranlib','python/bin/python3')

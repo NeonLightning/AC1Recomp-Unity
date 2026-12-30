@@ -309,6 +309,27 @@
       }
     },
     {
+      "id": "lock_30fps",
+      "label": "Lock to 30 FPS",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "On",
+          "args": [
+            "--lock-30fps=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--lock-30fps=off"
+          ]
+        }
+      ],
+      "in": "args",
+      "help": "On by default. Keeps normal game speed and movie duration. Turn off for frame interpolation or dynamic frame skipping."
+    },
+    {
       "id": "frame_interpolation",
       "label": "Frame interpolation",
       "group": "Display",
@@ -329,7 +350,30 @@
       "defaults": {
         "video.frame_interpolation": "false"
       },
-      "help": "Blend consecutive frames in Unity. Adds up to one frame of presentation latency."
+      "help": "Blend consecutive frames in Unity. Turn off Lock to 30 FPS first. Adds up to one frame of presentation latency."
+    },
+    {
+      "id": "dynamic_frame_skip",
+      "label": "Dynamic frame skipping",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video.dynamic_frame_skip": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video.dynamic_frame_skip": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video.dynamic_frame_skip": "false"
+      },
+      "help": "Experimental. In offline combat, reuse unchanged Vulkan frames or skip late threaded OpenGL frames. Turn off the 30 FPS cap first."
     },
     {
       "id": "renderer",

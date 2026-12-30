@@ -20,6 +20,13 @@ static void live_init() {
     for (auto& row : ac_live) { row.value = -1; row.pending = -1; }
     live_setting(Deadzone).value = std::min(50, (controller_deadzone * 100 + 16383) / 32767);
     live_setting(Lock30).value = ac_lock_30fps.load();
+#ifdef AC1_UNITY_FRAME_SKIP
+    if (ac_io && (g_gl_active || g_vk_active)) {
+        live_setting(DynamicFrameSkip).value = ac_dynamic_frame_skip;
+        std::fprintf(stdout, "AC1 dynamic frame skipping: %s (%s)\n",
+                     ac_dynamic_frame_skip ? "on" : "off", g_vk_active ? "Vulkan" : "OpenGL");
+    }
+#endif
     live_setting(LowLatency).value = g_low_latency_input;
     if (g_player_mouse_aim)
         live_setting(MouseAimSensitivity).value = std::clamp(g_player_mouse_aim_sensitivity, 25, 200);
@@ -66,6 +73,8 @@ static bool live_enabled(int id) {
     using namespace AcMenu;
     if (live_setting(id).value < 0) return false;
     if (id > Soundtrack && id <= Originals) return live_setting(Soundtrack).value == 1;
+    if (id == DynamicFrameSkip)
+        return !live_setting(Lock30).value.load() && !sio1_link_active && !psx_netplay_active();
     if (id == Floor && live_setting(Dynamic).value != 1) return false;
     if (id >= Aspect && id <= Floor) return !mh_netplay_active() && !sio1_link_active;
     if (id >= Rewind && id <= Interval)
@@ -154,6 +163,10 @@ static void live_service() {
             gl_renderer_set_fmv_filter(v);
             break;
         case Lock30: ac_lock_30fps = v; break;
+        case DynamicFrameSkip:
+            ac_dynamic_frame_skip = v != 0;
+            std::fprintf(stdout, "AC1 dynamic frame skipping: %s (session)\n", v ? "on" : "off");
+            break;
         case Movies: ac_movies_on = v; break;
         }
     }

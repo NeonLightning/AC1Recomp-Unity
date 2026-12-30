@@ -198,6 +198,8 @@ const LiveRow kLiveRows[] = {
     liveRow(AcMenu::Originals, "music.originals", "Music", "Include original tracks", "Include disc music in automatic rotations."),
     liveRow(AcMenu::Lock30, "display.lock_30fps", "Display", "Lock to 30 FPS",
             "Limit the picture to 30 FPS at normal game speed. Custom movies keep their original duration."),
+    liveRow(AcMenu::DynamicFrameSkip, "display.dynamic_frame_skip", "Display", "Dynamic frame skipping",
+            "Experimental for this session. Reuse unchanged Vulkan frames or skip late threaded OpenGL frames in offline combat. Turn off the 30 FPS cap first."),
     liveRow(AcMenu::Aspect, "display.aspect", "Display", "Aspect ratio", "Change the game view for this session. Movies can keep their original shape."),
     liveRow(AcMenu::Dynamic, "graphics.dynamic", "Graphics", "Dynamic resolution", "Reduce resolution when the GPU is busy, up to the allocated scale."),
     liveRow(AcMenu::Floor, "graphics.floor", "Graphics", "Minimum resolution", "Lowest target when dynamic resolution is active."),
@@ -234,7 +236,7 @@ constexpr const char *kSectionOrder[] = {
 // Session and live controls are registered separately. Bring related rows
 // together after the host has filtered out unavailable features.
 constexpr const char *kRowOrder[] = {
-    "display.aspect", "display.camera_distance", "display.lock_30fps",
+    "display.aspect", "display.camera_distance", "display.lock_30fps", "display.dynamic_frame_skip",
     "graphics.vsync", "display.smoothing", "graphics.crt_filter",
     "display.scanlines",
     "graphics.renderer", "graphics.internal_resolution", "graphics.dynamic",

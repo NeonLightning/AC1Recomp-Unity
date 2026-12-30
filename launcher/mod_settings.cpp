@@ -8,6 +8,119 @@
 #include <algorithm>
 #include <cstdio>
 
+
+#include <fstream>
+#include <sstream>
+#include <limits>
+#include <stdexcept>
+
+namespace MasterRoster {
+namespace fs = std::filesystem;
+namespace {
+struct Span { size_t first, count; };
+
+std::string source(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    const auto size = file.tellg();
+    if (size <= 0) throw std::runtime_error("empty game config");
+    std::string bytes(static_cast<size_t>(size), '\0');
+    file.seekg(0);
+    file.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return bytes;
+}
+
+Span span(const toml::value& value, const std::string& bytes) {
+    const auto loc = value.location();
+    size_t i = 0;
+    for (size_t line = 1; line < loc.line(); ++line) {
+        i = bytes.find('\n', i);
+        if (i == std::string::npos) throw std::runtime_error("invalid source line");
+        ++i;
+    }
+    if (!loc.line() || !loc.column() || loc.column() - 1 > bytes.size() - i)
+        throw std::runtime_error("invalid source column");
+    i += loc.column() - 1;
+    if (loc.region() < 2 || loc.region() > bytes.size() - i)
+        throw std::runtime_error("invalid source region");
+    return {i, loc.region()};
+}
+
+struct Pair {
+    std::vector<std::string> paths;
+    std::vector<Span> spans;
+};
+
+bool plain_path(const std::string& value) {
+    // An empty edit is valid for a currently unassigned disc.
+    return value.find_first_of("\n\r\0", 0, 3) == std::string::npos;
+}
+
+Pair parse(const std::string& bytes) {
+    std::istringstream input(bytes);
+    const auto doc = toml::parse(input, "game.toml");
+    const auto& game = doc.at("game");
+    Pair result;
+    size_t cursor = 0;
+    auto add = [&](const toml::value& row, size_t end) {
+        const auto value = toml::get<std::string>(row);
+        const Span at = span(row,bytes);
+        const auto raw = bytes.substr(at.first,at.count);
+        if (at.first < cursor || at.first + at.count > end ||
+            (raw.front() != '"' && raw.front() != '\'') || raw.front() != raw.back() ||
+            raw.compare(0,3,std::string(3,raw.front())) == 0 ||
+            raw.find_first_of("\n\r") != std::string::npos || !plain_path(value))
+            throw std::runtime_error("unsupported disc path syntax");
+        cursor = at.first + at.count;
+        result.paths.push_back(value);
+        result.spans.push_back(at);
+    };
+    // Match config_loader.cpp. An explicit array wins over the legacy scalar.
+    if (!game.contains("discs")) {
+        add(game.at("disc"), bytes.size());
+        return result;
+    }
+    const auto& array = game.at("discs");
+    const auto& rows = array.as_array();
+    if (rows.empty() || rows.size() > 2) throw std::runtime_error("unexpected Master disc count");
+    const Span list = span(array,bytes);
+    const size_t end = list.first + list.count - 1;
+    if (bytes[list.first] != '[' || bytes[end] != ']')
+        throw std::runtime_error("array range mismatch");
+    cursor = list.first + 1;
+    for (const auto& row : rows) add(row,end);
+    return result;
+}
+} // namespace
+
+std::vector<std::string> read(const fs::path& path) {
+    try { return parse(source(path)).paths; }
+    catch (const std::exception&) { return {}; }
+}
+
+bool update(const fs::path& path, const std::vector<std::string>& edits) {
+    try {
+        if (edits.size() != 2) return false;
+        const auto file = fs::canonical(path);
+        const auto before = source(file);
+        const auto list = parse(before);
+        if (list.paths.size() != edits.size()) return false;
+        std::string after = before;
+        for (size_t i = edits.size(); i-- > 0;) {
+            if (edits[i] == list.paths[i]) continue;
+            if (!plain_path(edits[i])) return false;
+            const auto at = list.spans[i];
+            after.replace(at.first, at.count, toml::format(toml::value(edits[i]),
+                (std::numeric_limits<size_t>::max)()));
+        }
+        if (after == before) return true;
+        if (parse(after).paths != edits || fs::canonical(path) != file || source(file) != before)
+            return false;
+        return psx::atomic_write_file(file, after);
+    } catch (const std::exception&) { return false; }
+}
+} // namespace MasterRoster
+
 namespace ModSettings {
 namespace fs = std::filesystem;
 

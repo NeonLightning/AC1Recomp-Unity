@@ -51,9 +51,41 @@ typedef struct {
     unsigned int head,tail;
     unsigned char input[AC1_QUEUE_SIZE][14];
     int combat; // Native player is accepting combat pad input.
+    unsigned long long loading; // One atomic visit and its progress.
+    unsigned int showing, presented; // Unity owns these acknowledgements.
+    unsigned long long modules; // Native visit, completed pairs, requested pairs.
+#ifndef _WIN32
+    // The transport owns this last word. Keep all Unity frame offsets stable.
+    unsigned int closing;
+#if defined(__linux__) && defined(__x86_64__)
+    // Tail padding in older Linux x86-64 players. Both peers opt in.
+    unsigned int frame_wake;
+#endif
+#endif
 } AC1Channel;
+#ifndef _WIN32
+static inline void ac_request_close(AC1Channel *io) {
+    __atomic_store_n(&io->closing,1u,__ATOMIC_RELEASE);
+}
+static inline int ac_close_pending(const AC1Channel *io) {
+    return io && __atomic_load_n(&io->closing,__ATOMIC_ACQUIRE);
+}
+#else
+static inline int ac_close_pending(const AC1Channel *io) { (void)io; return 0; }
+#endif
 #ifdef __cplusplus
 #include <stddef.h>
+#if defined(__linux__) && defined(__x86_64__)
+static_assert(offsetof(AC1Channel,frame_wake)==offsetof(AC1Channel,closing)+4 &&
+              sizeof(AC1Channel)==offsetof(AC1Channel,modules)+16,
+              "Linux frame wake must fit the old channel padding");
+#endif
+static_assert(offsetof(AC1Channel,loading)==offsetof(AC1Channel,combat)+4 &&
+    offsetof(AC1Channel,loading)%8==0 &&
+    offsetof(AC1Channel,showing)==offsetof(AC1Channel,loading)+8 &&
+    offsetof(AC1Channel,presented)==offsetof(AC1Channel,loading)+12 &&
+    offsetof(AC1Channel,modules)==offsetof(AC1Channel,loading)+16,
+    "Unity loading state offsets must match AC1Session.cs");
 static_assert(offsetof(AC1Channel,combat)==2*AC1_BYTES+4+
     2*(24+AC1_VRAM_BYTES+AC1_MAX_VERTS*24*4)+8+AC1_QUEUE_SIZE*14,
     "Unity combat state offset must match AC1Session.cs");

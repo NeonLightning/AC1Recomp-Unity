@@ -74,6 +74,42 @@ static void ac_state_store(int value) {
     __atomic_store_n(&s_state, value, __ATOMIC_SEQ_CST);
 }
 #endif
+/* A worker can just check a manifest and skip all entries. Keep the UI
+ * independent of the scheduler's busy flag. Only actual compiler starts or
+ * a freshly published module warrant an in-game build notification. */
+#ifdef _WIN32
+static volatile LONG s_building_shard;
+static void shard_work_set(int value) {
+    InterlockedExchange(&s_building_shard, (LONG)value);
+}
+int autocompile_has_work(void) {
+    return (int)InterlockedCompareExchange(&s_building_shard, 0, 0);
+}
+#else
+static int s_building_shard;
+static void shard_work_set(int value) {
+    __atomic_store_n(&s_building_shard, value, __ATOMIC_RELEASE);
+}
+int autocompile_has_work(void) {
+    return __atomic_load_n(&s_building_shard, __ATOMIC_ACQUIRE);
+}
+#endif
+
+// The emulation thread can wait on a real external build at mission
+// entry, but AC_DONE itself needs its normal host-boundary poll.
+int autocompile_work_running(void) {
+    return ac_state_load() == AC_RUNNING && autocompile_has_work();
+}
+
+static void recognize_shard_work(const char *line) {
+    if (strncmp(line, "  compile: ", sizeof("  compile: ") - 1) == 0 ||
+        strncmp(line, "  compile (tcc): ", sizeof("  compile (tcc): ") - 1) == 0 ||
+        strncmp(line, "PSX_SHARD_PUBLISHED ", sizeof("PSX_SHARD_PUBLISHED ") - 1) == 0 ||
+        (strncmp(line, "  compiling ", sizeof("  compiling ") - 1) == 0 &&
+         strstr(line, " overlay units with ")))
+        shard_work_set(1);
+}
+
 static uint32_t     s_runs      = 0;
 static uint32_t     s_fails     = 0;
 static uint32_t     s_rescans   = 0;
@@ -487,6 +523,7 @@ static void publish_parse_locked(const char *buf, int n) {
         if (c == '\r') continue;
         if (c == '\n') {
             s_child_line[s_child_line_len] = '\0';
+            recognize_shard_work(s_child_line);
             if (s_child_line_overflow) {
                 s_publish_parse_fail_run++;
             } else {
@@ -818,6 +855,7 @@ static int       s_out_lock_init = 0;     /* autocompile_configure() ran */
 static pid_t     s_child = 0;             /* live child; guarded by s_out_lock */
 static pthread_t s_watch_thread;
 static int       s_watch_thread_live = 0; /* emulation thread only */
+static int       s_mapped_job = 0;        /* same owner as s_watch_thread_live */
 
 typedef struct { int read_fd; pid_t pid; } PosixWatchCtx;
 
@@ -1231,15 +1269,60 @@ int autocompile_toolchain_available(void) {
     return found;
 }
 
-static int autocompile_request_impl(void);
+static int autocompile_request_impl(const char *const *mission);
 int autocompile_request(void) {
     const uint64_t span_t0 = host_span_begin();
-    int started = autocompile_request_impl();
+    int started = autocompile_request_impl(NULL);
     if (started) host_span_end(HSPAN_AC_REQUEST, span_t0, 0);
     return started;
 }
 
-static int autocompile_request_impl(void) {
+// Use the regular compiler's scheduler, watcher, process group, rescan
+// and shutdown. A mapped request may never overwrite a running capture.
+#ifndef _WIN32
+int autocompile_request_mission(const char *python, const char *script,
+                                const char *project, const char *runtime,
+                                unsigned request, int combat_only, unsigned revision) {
+    if (!python || !script || !project || !runtime || request>50) return 0;
+    const char* title;
+    if (revision==12) {
+        if (request>17 && (request<21 || request>33)) return 0;
+        title="project-phantasma";
+    } else if (revision==13 || revision==14) {
+        if (request>32 || (revision==14 && request && request<21)) return 0;
+        title="master-of-arena";
+    } else {
+        if ((revision!=10 && revision!=11) || (revision==11 && request) ||
+            request==16 || request==29 || request==39) return 0;
+        title="armored-core";
+    }
+    char number[12];
+    snprintf(number, sizeof number, "%u", request);
+    const char *args[] = {python, "-I", "-B", "-u", script,
+                          "--project-root", project, "--runtime-dir", runtime,
+                          "--game", title, "--scope", "mapped", "--mode", combat_only ? "combat" : "load",
+                          "--mission", number, NULL};
+    return autocompile_request_impl(args);
+}
+int autocompile_running(void) { return ac_state_load() == AC_RUNNING; }
+
+int autocompile_cancel_mission(void) {
+    if (!s_mapped_job || !s_watch_thread_live || ac_state_load() == AC_IDLE) return 0;
+    /* The watcher accounts the child only after every writer has closed
+     * its pipe. Leave the one completed-cache rescan to the normal poll. */
+    posix_kill_child_tree();
+    pthread_join(s_watch_thread, NULL);
+    s_watch_thread_live = 0;
+    s_mapped_job = 0;
+    autocompile_poll_main();
+    return 1;
+}
+#endif
+
+static int autocompile_request_impl(const char *const *mission) {
+#ifdef _WIN32
+    (void)mission;
+#endif
     if (s_session_interpreted) return 0;
     /* DONE owns an unconsumed cache rescan/result. Only the emulation-thread
      * poll may return it to IDLE; never overwrite it with another child. */
@@ -1268,6 +1351,7 @@ static int autocompile_request_impl(void) {
     s_child_line_overflow = 0;
     s_out_len = 0;
     s_exit_code = -1;
+    shard_work_set(0);
     s_shard_ok = s_shard_fail = s_shard_skipped = 0;
     s_shard_result_seen = 0;
     s_pending_error[0] = '\0';
@@ -1463,6 +1547,7 @@ static int autocompile_request_impl(void) {
     s_child_line_len = 0;
     s_child_line_overflow = 0;
     s_out_len = 0;
+    shard_work_set(0);
     s_shard_ok = s_shard_fail = s_shard_skipped = 0;
     s_shard_result_seen = 0;
     s_pending_error[0] = '\0';
@@ -1511,7 +1596,8 @@ static int autocompile_request_impl(void) {
         }
         (void)dup2(fds[1], 1);
         (void)dup2(fds[1], 2);
-        execl("/bin/sh", "sh", "-c", s_cmd, (char *)NULL);
+        if (mission) execv(mission[0], (char *const *)mission);
+        else execl("/bin/sh", "sh", "-c", s_cmd, (char *)NULL);
         _exit(127);
     }
     (void)setpgid(pid, pid);   /* both sides set it: no window for the kill */
@@ -1548,6 +1634,7 @@ static int autocompile_request_impl(void) {
         autocompile_note_failure();
         return 0;
     }
+    s_mapped_job = mission != NULL;
     s_watch_thread_live = 1;
     return 1;
 #endif

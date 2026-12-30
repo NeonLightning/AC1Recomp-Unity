@@ -1,4 +1,41 @@
 #include "offscreen.h"
+#include "frame-wait.h"
+#include "frame-skip.h"
+#define AC1_UNITY_FRAME_SKIP 1
+
+// The emulation thread grants permission for one scheduled presentation.
+// OpenGL carries that decision in the queued command. Its rendering thread
+// never reads the game state or the live menu directly.
+static thread_local AcSkipTiming ac_timing{};
+static std::atomic<uint64_t> ac_completed_at{0};
+static std::atomic<bool> ac_watch_completion{false};
+extern "C" AcSkipTiming ac_skip_timing(void) { return ac_timing; }
+extern "C" void ac_note_picture(void) {
+    if (ac_watch_completion.load(std::memory_order_relaxed))
+        ac_completed_at.store(SDL_GetPerformanceCounter(),std::memory_order_release);
+}
+extern "C" uint64_t ac_last_picture(void) {
+    return ac_completed_at.load(std::memory_order_acquire);
+}
+// Aggregate counters are enough to confirm the switch actually fired.
+// No trace files, per-frame logging or extra framebuffer comparisons.
+static std::atomic<unsigned> ac_skip_counts[2][4]{};
+extern "C" void ac_skip_event(AcSkipEvent event, int turbo) {
+    ac_skip_counts[!!turbo][event].fetch_add(1,std::memory_order_relaxed);
+}
+static void ac_skip_summary() {
+    for (int i=0;i<2;++i) {
+        auto& row=ac_skip_counts[i];
+        unsigned total=row[AC_SKIP_SCHEDULED].exchange(0);
+        if (total)
+            std::fprintf(stdout,"AC1 dynamic frames: mode=%s scheduled=%u unread=%u reused=%u late=%u\n",
+                         i?"turbo":"normal",total,row[AC_SKIP_UNREAD].exchange(0),
+                         row[AC_SKIP_VULKAN].exchange(0),row[AC_SKIP_GL].exchange(0));
+    }
+}
+struct AcTimingScope {
+    ~AcTimingScope() { ac_timing = {}; }
+};
 static AC1Channel *ac_io;
 static bool ac_active=true;
 static bool ac_relative_aim=false;
@@ -39,6 +76,11 @@ static void ac_attach() {
     void *address=ac_map_channel(id);
     if (!address) return;
     ac_io=static_cast<AC1Channel*>(address);
+    ac_accept_frame_wake(ac_io);
+#if defined(__linux__) && defined(__x86_64__)
+    if (__atomic_load_n(&ac_io->frame_wake,__ATOMIC_ACQUIRE)==AC_FRAME_WAKE)
+        std::fprintf(stdout,"AC1Unity: frame wake enabled\n");
+#endif
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
     __atomic_store_n(&ac_io->frames.state,AC1_IDLE,__ATOMIC_RELEASE);
 }
@@ -118,6 +160,15 @@ static void ac_input() {
     }
 }
 static bool ac_poll(SDL_Event *ev) {
+    // The render host may already be gone and the input queue full. Give
+    // its close request to the same game-thread code that flushes saves.
+    static bool sent_close=false;
+    if (!sent_close && ac_close_pending(ac_io)) {
+        sent_close=true;
+        *ev={};
+        ev->type=SDL_EVENT_QUIT;
+        return true;
+    }
     ac_input();
     return SDL_PollEvent(ev);
 }
@@ -134,8 +185,15 @@ extern "C" void ac_gl_movie_frame(unsigned char *out, const AC1Movie *movie) {
     auto &frames=ac_io->frames;
     ac_copy_movie(&frames, out==frames.pixels[1], movie);
 }
+#if defined(__linux__) && defined(__x86_64__)
+extern "C" void ac_wake_channel(AC1Frames *frames) {
+    // Both Vulkan and the input path map a complete AC1Channel.
+    ac_notify_frame(reinterpret_cast<AC1Channel*>(frames));
+}
+#endif
 extern "C" void ac_end_frame() {
     __atomic_store_n(&ac_io->frames.state,AC1_READY,__ATOMIC_RELEASE);
+    ac_notify_frame(ac_io);
 }
 static void ac_software(SDL_Renderer *renderer) {
     unsigned char *out=ac_begin_frame();

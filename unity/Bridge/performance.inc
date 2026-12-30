@@ -7,15 +7,61 @@ static struct {
     unsigned fence_us, over_budget, over_double;
 } unity_perf;
 
-static void unity_cache_status_sample() {
+#ifdef __linux__
+// The native load timer is Windows-only. Summarize the existing emulation
+// thread spans when cadence logging is enabled. Short events are filtered
+// by the ring, so these totals are lower bounds. Spans can be nested.
+static void unity_module_timing(uint64_t* total,uint64_t* peak,uint64_t* last) {
+    static uint64_t cursor=0,sum=0,maximum=0,latest=0;
+    const auto end=host_span_total();
+    uint64_t skipped=0, registered=0, count=0;
+    unsigned slow=0, lazy=0, io=0, display=0;
+    if (cursor>end) cursor=0;
+    if (end-cursor>HOST_SPAN_RING_CAP) {
+        skipped=end-cursor-HOST_SPAN_RING_CAP;
+        cursor=end-HOST_SPAN_RING_CAP;
+    }
+    for (;cursor<end;++cursor) {
+        HostSpan span{};
+        if (!host_span_get(cursor,&span)) { ++skipped; continue; }
+        if (!span.emu) continue;
+        const unsigned us=span.dur_us;
+        switch (span.kind) {
+            case HSPAN_DLL_REGISTER:
+                registered+=us;
+                ++count;
+                slow=std::max(slow,us);
+                latest=us;
+                break;
+            case HSPAN_LAZY_LOAD: lazy=std::max(lazy,us); break;
+            case HSPAN_DISC_READ: io=std::max(io,us); break;
+            case HSPAN_FRAME_PRESENT: display=std::max(display,us); break;
+        }
+    }
+    sum+=registered;
+    maximum=std::max(maximum,uint64_t(slow));
+    *total=sum; *peak=maximum; *last=latest;
+    std::fprintf(stdout,"[Timing] floor_us=%u registrations=%llu cost_us=%llu peak_us=%u "
+        "lazy_us=%u disc_us=%u present_us=%u unavailable=%llu\n",
+        HOST_SPAN_MIN_US,(unsigned long long)count,(unsigned long long)registered,
+        slow,lazy,io,display,(unsigned long long)skipped);
+}
+#endif
+
+static void unity_cache_status_sample(bool mapped=false) {
     static int previous = 0;
     const int busy = autocompile_busy();
-    if (busy == previous) return;
+    // Checking cached ranges is silent. A check may turn into actual
+    // compilation without the scheduler ever returning to idle.
+    const int phase = !busy ? 0 : !mapped && autocompile_has_work() ? 2 : 1;
+    if (phase == previous) return;
+    if (phase == 1 && previous != 2) { previous = 1; return; }
+    const bool checking = previous == 1;
     // Retry a failed publication on the next sample, even if compilation ended.
     previous = -1;
     const char* dir = std::getenv("AC1_UI_DIR");
     if (!dir) return;
-    const char* state = "building";
+    const char* state = phase == 2 ? "building" : "idle";
     if (!busy) {
         char status[8192];
         const int length = autocompile_status_json(status, sizeof(status));
@@ -25,6 +71,10 @@ static void unity_cache_status_sample() {
             if (!std::strstr(status, "\"last_exit\":0") ||
                 !std::strstr(status, "\"shard_fail\":0"))
                 state = "failed";
+            else if (std::strstr(status, "\"shard_ok\":0,")) {
+                if (checking) { previous = 0; return; }
+                state = "idle";
+            }
         }
     }
     const auto path = std::string(dir) + "/cache";
@@ -36,9 +86,9 @@ static void unity_cache_status_sample() {
 #ifdef _WIN32
         // The Windows CRT refuses to rename over the existing building status.
         if (MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
-            previous = busy;
+            previous = phase;
 #else
-        if (std::rename(tmp.c_str(), path.c_str()) == 0) previous = busy;
+        if (std::rename(tmp.c_str(), path.c_str()) == 0) previous = phase;
 #endif
     }
 }

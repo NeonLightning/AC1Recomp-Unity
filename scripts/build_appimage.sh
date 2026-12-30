@@ -15,6 +15,10 @@ if [[ -n "${RELEASE_VERSION:-}" ]]; then VERSION="${RELEASE_VERSION}"; fi
 NAME="armored-core-recomp-${VERSION}-linux-x64-setup"
 OUTPUT="${2:-${ROOT}/dist/AC1Recomp-${VERSION}-x86_64.AppImage}"
 JOBS="${BUILD_JOBS:-$(nproc)}"
+case "${AC1RECOMP_PREVIEW:-0}" in
+  0|1) ;;
+  *) echo 'AC1RECOMP_PREVIEW must be 0 or 1 inside the builder' >&2; exit 2 ;;
+esac
 cd "${ROOT}"
 if [[ -e "$OUTPUT" || -L "$OUTPUT" || -e "$OUTPUT.sha256" || -L "$OUTPUT.sha256" ]]; then
   echo "Choose a fresh output path for $OUTPUT and its checksum" >&2
@@ -46,6 +50,9 @@ fi
 PROJECT_PAYLOAD="${PAYLOAD}/project"
 mkdir -p "${PROJECT_PAYLOAD}"
 python3 scripts/setup_release.py sdk "$PROJECT_PAYLOAD"
+if [[ ${AC1RECOMP_PREVIEW:-0} == 1 ]]; then
+    cmp scripts/appimage/preview_project.py "$PROJECT_PAYLOAD/scripts/appimage/preview_project.py"
+fi
 # AppRun launches the writable project. Only AC1 is also required at the
 # payload root for linuxdeploy and its final execution receipt.
 cp -a "${PAYLOAD}/AC1" "${PAYLOAD}/AC1.execution.json" "${PROJECT_PAYLOAD}/"
@@ -135,6 +142,12 @@ if [ -n "\${RECOMPLAUNCHER_DATA:-}" ]; then
 fi
 CONFIG_HOME="\${XDG_CONFIG_HOME:-\${HOME:?HOME must be set}/.config}"
 CONFIG_ROOT="\$CONFIG_HOME/ACRecomp"
+# Only a preview artifact gets the reusable slot. Managed setup returned
+# above, and a regular AppImage retains its existing versioned project.
+if [ "${AC1RECOMP_PREVIEW:-0}" = 1 ]; then
+    exec "\$RETCOMM_PYTHON" -I -B "\$PAYLOAD/project/scripts/appimage/preview_project.py" \\
+        "\$CONFIG_ROOT" "\$PAYLOAD/project" "${VERSION}-${BUILD_ID}-${TOOL_ID}" "\$APPDIR/usr/lib" "\$@"
+fi
 PROJECT="\$CONFIG_ROOT/project-${VERSION}-${BUILD_ID}"
 SOURCE="\$PROJECT/source"
 mkdir -p "\$CONFIG_ROOT"
@@ -199,4 +212,8 @@ test -s "$OUTPUT.zsync"
 (cd "$(dirname "$OUTPUT")" && sha256sum "$(basename "$OUTPUT")" > "$(basename "$OUTPUT").sha256")
 rm -rf "${PAYLOAD}"
 echo "Built ${OUTPUT}"
-echo "AppImage state: ${XDG_CONFIG_HOME:-${HOME}/.config}/ACRecomp"
+if [[ ${AC1RECOMP_PREVIEW:-0} == 1 ]]; then
+    echo 'Standalone preview uses the reusable ACRecomp/project-preview folder.'
+else
+    echo "AppImage state: ${XDG_CONFIG_HOME:-${HOME}/.config}/ACRecomp"
+fi

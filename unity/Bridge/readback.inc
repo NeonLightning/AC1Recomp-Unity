@@ -10,8 +10,10 @@ static VkResult transfer_copy(int frame,int bank,int scene) {
     VkResult result=p_vkWaitForFences(s_dev,1,&s_fence[frame],VK_TRUE,UINT64_MAX);
     if (result==VK_SUCCESS) {
         if (scene) memcpy(unity->scene[bank].vram,read_map,AC1_VRAM_BYTES);
-        else memcpy(unity->pixels[bank],read_map,AC1_BYTES);
+        else if (!ac_host_buffer) memcpy(unity->pixels[bank],read_map,AC1_BYTES);
     }
+    ac_copy_ok=result==VK_SUCCESS && !scene;
+    if (ac_copy_ok) ac_note_picture();
     return result;
 }
 static void *transfer_loop(void *unused) {
@@ -26,6 +28,7 @@ static void *transfer_loop(void *unused) {
         pthread_mutex_lock(&transfer_lock);
         __atomic_store_n(&unity->state,result==VK_SUCCESS ? AC1_READY : AC1_REPEAT,__ATOMIC_RELEASE);
         __atomic_store_n(&transfer_slot,0,__ATOMIC_RELEASE);
+        ac_wake_channel(unity);
         pthread_cond_broadcast(&transfer_change);
     }
     pthread_mutex_unlock(&transfer_lock);
