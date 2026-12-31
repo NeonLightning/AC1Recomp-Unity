@@ -19,7 +19,7 @@ Complete setup for Armored Core on both PCs first. Starting with 0.2.6, the Wind
 
 For a source build, run `./scripts/Launcher.sh` for Linux or `./scripts/Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
 
-1. Choose **Host** to see LAN addresses and the public IPv4 address. The latter uses api.ipify.org. If the lookup fails you can still play locally.
+1. Choose **Host** to see LAN addresses. For internet play, **Look up WAN IP** requests your public IPv4 address from api.ipify.org. LAN and same-PC play work offline.
 2. Pick a TCP port (default 9418, range 1–65535) and click **Serve**. Share the IP and port with the other player.
 3. The other player chooses **Client**, enters the host IPv4 address and the same port, then clicks **Connect**. Use the LAN IP on the same network. Each player needs their own game build and disc.
 4. Leave the launchers open. Both games start automatically. In each game select **VS Mode (Link)** and **VS Start**. **Stop** cancels a pending connection. **Disconnect** ends the session for both players.

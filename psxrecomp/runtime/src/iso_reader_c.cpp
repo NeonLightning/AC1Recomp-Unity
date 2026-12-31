@@ -15,12 +15,13 @@
 #ifdef AC_CUSTOM_MUSIC
 #include "music.hpp"
 #include "ac_menu_options.hpp"
-struct Drive final : GameDisc {
-    Music::Player music;
-};
-#else
-using Drive = GameDisc;
 #endif
+struct Drive final : GameDisc {
+    uint64_t overlayMount = 0;
+#ifdef AC_CUSTOM_MUSIC
+    Music::Player music;
+#endif
+};
 // A state can temporarily mount a second disc. Successful loads close the
 // previous drive, rollback closes the new drive. The newest live mount wins.
 static std::vector<Drive*> activeDrives;
@@ -110,6 +111,8 @@ void* iso_open(const char* path) {
 #ifdef AC_CUSTOM_MUSIC
     reader->music.init(musicApply);
 #endif
+    reader->overlayMount = PSXRecompV4::mod_runtime_disc_overlay_mount(
+        path, reader->GetBinPath(), reader->liveUndub());
     activeDrives.push_back(reader);
     AcPreload::attach(reader);
     return reader;
@@ -123,7 +126,7 @@ int iso_read_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
         AcPreload::read(reader, lba, false, buffer) || reader->ReadSector(lba, buffer);
     host_span_end(HSPAN_DISC_READ, span_t0, lba);   /* a stalled disk shows here, not as an unexplained frame */
     if (!read_ok) return 0;
-    mod_runtime_patch_disc_sector(lba, 0, buffer, 2048);
+    PSXRecompV4::mod_runtime_patch_mounted_disc_sector(reader->overlayMount, lba, 0, buffer, 2048);
     return 1;
 }
 
@@ -135,7 +138,7 @@ int iso_read_raw_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
         AcPreload::read(reader, lba, true, buffer) || reader->ReadRawSector(lba, buffer);
     host_span_end(HSPAN_DISC_READ, span_t0, lba);
     if (!read_ok) return 0;
-    mod_runtime_patch_disc_sector(lba, 1, buffer, 2352);
+    PSXRecompV4::mod_runtime_patch_mounted_disc_sector(reader->overlayMount, lba, 1, buffer, 2352);
     return 1;
 }
 

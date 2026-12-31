@@ -8,7 +8,7 @@
 
 1. Finish normal setup with your original US image. For AC1, either **1.0 (SCUS-94182)** or **1.1 (SLUS-01323)** works.
 2. Extract the relevant Xdelta from [swosho’s UNDUB v1.1-beta patches](https://www.reddit.com/r/armoredcore/comments/pm8j6f/undub_patches_for_the_entire_1st_gen/). The importer checks the contents of the patch.
-3. In **Armored Core Launcher**, select the game and open **Mods → Undub → Import Xdelta**. Select the extracted `.xdelta` file. Let indexing finish.
+3. In **Armored Core Launcher**, select the game and open **System → General & Undub → Import Xdelta**. Select the extracted `.xdelta` file. Let indexing finish.
 4. Check for **Imported** beside the correct disc. Enable **Undub**, then press **Play**. To return to English, turn it off and relaunch with your original image.
 
 | Game | Files to import |

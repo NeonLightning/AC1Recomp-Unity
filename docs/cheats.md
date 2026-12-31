@@ -6,7 +6,7 @@
 
 ## Single-player cheats
 
-Select a game, open **Mods → Cheats**, enable cheats and choose the effects for your next launch. In play use **Esc → Cheats → Enable cheats**. Link VS ignores cheats.
+Select a game, open **Cheats**, enable cheats and choose the effects for your next launch. In play use **Esc → Cheats → Enable cheats**. Link VS ignores cheats.
 
 | Game | Options |
 | --- | --- |
@@ -18,7 +18,7 @@ Select a game, open **Mods → Cheats**, enable cheats and choose the effects fo
 
 ## Target Assist
 
-**Target Assist** is shared by all three games and works independently of **Enable cheats**. Toggle it under **Mods → Cheats** or in the in-game **Cheats** menu.
+**Target Assist** is shared by all three games and works independently of **Enable cheats**. Toggle it under **Controls → Scheme** or in the in-game **Cheats** menu.
 
 Face a visible enemy in range. Press **R3**, **T** or the default **middle mouse button** to lock or release. The aiming frame turns light red when locked. Flick the right stick or move the mouse to switch targets. Remap the mouse button under **Controls → Keyboard + Mouse**. [Target Assist contribution by Brian Blakely](https://github.com/NeonLightning/AC1Recomp/pull/9).
 

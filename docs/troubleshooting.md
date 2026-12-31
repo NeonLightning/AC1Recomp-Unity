@@ -7,7 +7,7 @@
 - **Unrecognized disc** — Check the US revision and choose the CUE if your image uses multiple tracks. Keep all referenced files together. Use a raw 2,352-byte image or CHD with the audio intact.
 - **Missing tools** — Extract the entire archive again in a fresh writable folder. Keep `runtime/toolchain/` beside the other runtime files.
 - **Path too long on Windows or Wine** — Shorten both the install path and data path. Try `C:\AC1` and `C:\ACData`.
-- **AppImage fails to start** — Enable execution in file properties or use the Linux tarball. Close running previews before switching builds.
+- **AppImage fails to start** — Enable execution in file properties or use the Linux tarball. Close running copies before switching builds.
 
 ## Undub
 
@@ -20,6 +20,12 @@ For an original AC1 BIN, the expected CRC32 is `F0E0806D` for US 1.0 or `32D117F
 ## A save is missing or stalls at a briefing
 
 Check **System → Memory card folder**, the enabled card slots and the BIOS subfolder. Restore the same revision, disc and Undub setting used to make the state. If the layout changed, load a memory card save from the game menu. [Import instructions](saves.md).
+
+## A model mod is missing
+
+Rebuild each game once after updating to 0.4.2. Open **Game → Local Mods** in the launcher, choose **Open Mods Folder** and check that each mod has its own folder with `manifest.toml` beside the GLBs. Choose **Refresh**, enable one replacement per part, save and restart. Test in AC Test, a mission or Arena. The garage shows the equipped part. Ordinary arms and arms with built-in weapons have separate packs.
+
+Look for `Player model loaded`, `Player model rejected` or `Player model conflict` in `runtime/logs/unity-game.log`. The standalone AppImage keeps the log under `~/.config/ACRecomp/project-0.4.2-<build>/source/` or your configured XDG config directory. RecompLauncher uses `recompdata/`.
 
 ## Black screen or stutter
 

@@ -27,6 +27,7 @@ In **Controls**, choose **Keyboard** or **Keyboard + Mouse**. Each layout rememb
 
 - **Keyboard wizard** walks through 16 actions. Press a key to assign it, Tab to skip, Backspace to go back or Delete to clear. Used keys swap. Enter applies the reviewed layout. Esc cancels.
 - **Keyboard + Mouse** lets you remap all three buttons and adjust sensitivity. Mouse movement turns and pitches in combat. Left fires, right changes weapon and middle toggles [Target Assist](cheats.md) when enabled.
+- **Scheme → Target Assist** enables the lock control. Enabling it disables RetroAchievements for the rest of the session.
 - **Scheme → Control device** chooses a pad. Enable **Dual analog buttons** for twin sticks, then **Proportional sticks** for finer movement where supported. Raise **Stick deadzone** if the view drifts.
 
 Apply changes with **Sync settings to games** in the main launcher or **Save settings** in an individual launcher.

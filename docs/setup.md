@@ -4,6 +4,8 @@
 
 ## Choose a package
 
+The AppImage includes the Unity player, compiler and build dependencies. You can run setup and play single-player offline with your own disc image. Setup extracts the included tools and compiles files locally. A missing compiler cache is restored from the image. Update checks and public IP lookup are optional. A saved RetroAchievements login reconnects automatically during eligible play. Sign out to stay offline.
+
 Under **Assets**, choose a package by its filename ending. The AppImage’s `.zsync` file is update metadata.
 
 | System | Filename ending | Start |
@@ -15,13 +17,13 @@ Under **Assets**, choose a package by its filename ending. The AppImage’s `.zs
 
 **Windows testing** — We tested the Windows ZIP under Wine on Linux. We haven’t tested it on native Windows.
 
-Keep `runtime/` beside the launcher and allow room for disc tracks, generated files and cache. For updates, [back up your saves](saves.md) and extract to a fresh folder. If you use the 0.4.0 AppImage, download 0.4.1 from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases) once. The earlier updater points to the original project.
+Keep `runtime/` beside the launcher and allow room for disc tracks, generated files and cache. For updates, [back up your saves](saves.md) and extract to a fresh folder. If you use the 0.4.0 AppImage, download 0.4.2 from the [Unity releases page](https://github.com/NeonLightning/AC1Recomp-Unity/releases) once. The earlier updater points to the original project.
 
-To verify the 0.4.1 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.1-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.1-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
+To verify the 0.4.2 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.2-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.2-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
 
 ## Set up a game
 
-Use a [supported US disc](../README.md#start-playing). Select the CUE for multi-track images and keep all tracks beside it. Raw ISOs need 2,352-byte sectors to preserve audio. Leave **System → BIOS image** empty to use the bundled OpenBIOS.
+Use a [supported US disc](../README.md#start-playing). Select the CUE for multi-track images and keep all tracks beside it. Raw ISOs need 2,352-byte sectors to preserve audio. Leave **System → General & Undub → BIOS image** empty to use the bundled OpenBIOS.
 
 Select the title under **Game**, add its disc image and click **Set Up**. After verification, choose **Generate & rebuild**. The first build can take several minutes. Wait for it to finish, reopen the launcher and choose **Play**. Repeat for each game. Both AC1 revisions share the same executable.
 
@@ -29,9 +31,48 @@ For Master of Arena, keep both disc paths configured. At the disc prompt, press 
 
 ## RecompLauncher
 
-Choose a game, supply the disc images under **Easy Setup**, then press **Play**. The three games share the installation’s `recompdata/` folder. Use **Settings → Bundled mods** for the included options. **Use game settings** keeps the game’s own selections. For this edition, download the [release assets](https://github.com/NeonLightning/AC1Recomp-Unity/releases) directly. The listing is shared with the original AC1Recomp.
+Choose a game, supply its disc images under **Easy Setup**, then press **Play**. All three titles share one `recompdata/` folder. Built-in options appear under **Video**, **Audio**, **Controls**, **System** and **Cheats**. **Use game settings** leaves the saved preference in effect.
+
+**Local mods require AC1Recomp 0.4.2 or later.** Download the [optional mod source and packages](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.4.2/AC1Recomp-0.4.2-mod-source.zip) and extract the outer archive first. Pick a ZIP under `packages/`. GameBanana browsing depends on approval of the AC1 game page.
+
+Choose **Open Mods Folder**. Extract each ZIP into a separate folder there. For example, `Solstice-1.0.0.zip` is the helmet. Place `head.glb` beside `mods/installed/Solstice/manifest.toml`. The launcher skips unopened ZIPs and extra nested folders. Select **Settings → Mods → Local Mods menu → Show before Play** and then press **Play**. Tick **Solstice helmet** to use the head. **Save & Play** applies the changes and starts the game. **Play directly** skips this window. Removing a package leaves its preferences intact. If you reinstall a disabled mod, enable it again here.
+
+### Standalone launcher
+
+For an extracted package, install the add-on under `mods/installed/` beside the launcher. For the standalone AppImage, launch it once and use **Open Mods Folder**. The usual location is `~/.config/ACRecomp/project-0.4.2-<build>/source/mods/installed/`. If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
+
+Choose the game in the main launcher or open its individual launcher. Under **Game → Local Mods**, choose **Open Mods Folder** to install a package and **Refresh** to rescan. Choose **Save & Close** to return to the launcher. **Cancel** or **Esc** discards unsaved mod changes.
+
+You can also open the same editor directly from a terminal in the launcher's folder.
+
+| Package | Command |
+| --- | --- |
+| Linux tarball | `./ArmoredCoreLauncher --edit-local-mods armored-core` |
+| Windows ZIP (PowerShell) | `.\ArmoredCoreLauncher.exe --edit-local-mods armored-core` |
+| Linux AppImage | `./AC1Recomp-0.4.2-x86_64.AppImage --edit-local-mods armored-core` |
+
+For the other games, replace `armored-core` with `project-phantasma` or `master-of-arena`. The examples archive contains **Hangar Clock**, the **Solstice** helmet and nine body and weapon packs. Extract only the ZIPs you want. A new sample is enabled by default. Your choices apply to all supported titles in that installation. To inspect the models offline, open `Solstice.html` in a browser. See [making HUD and model mods](modding.md).
+
+**Upgrading from an earlier build**
+
+Close the launcher and game. [Back up your saves](saves.md) and extract archives to a fresh folder. The stable AppImage keeps a separate project for each build. Use **Open Mods Folder** to find the active installation. Generate the player once for each title or rerun Easy Setup in RecompLauncher. You can then install or switch models by restarting the game.
+
+## Folder layout
+
+In the new layout, the launcher and three games sit beside `recomplauncher.json`. The same four folders organize extracted packages and writable game data.
+
+| Folder | Contents |
+| --- | --- |
+| `runtime/` | Tools, generated games, settings, built-in features and imported Undub indexes |
+| `saves/` | Shared memory cards and savestates |
+| `mods/` | Local add-ons |
+| `replacements/` | [Textures, movies, music and dumps](replacements.md) |
+
+Start in a fresh folder. Copy saved progress and any personal media into their new locations. Import your Undub patches under **System → General & Undub**.
 
 ## Mission cache
+
+**Windows 0.4.2** builds the game offline but skips the Linux mission prebuild. It compiles missing overlays during play and reuses matching files between runs. First visits can stutter.
 
 If your build shows **Mission cache**, choose a mode before **Generate & rebuild**. Available options depend on the build, title and disc. Matching compiled files can be reused across launches.
 

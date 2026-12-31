@@ -31,6 +31,10 @@ EXECUTION = "c867b7a9655cbcaf0cb4236d4d490f7ca747d2baad68ae25a0bd0a4c88a28a9a"
 # complete reviewed manifest as well as the execution identity.
 OPENING_EXECUTION = "b79a1726db3f7fb1dc17df7f46930034acb261f05edaccac473dc865d38b2025"
 OPENING_MANIFEST = "f29cb1730a09f75c7802737864a90cc9f6e675e21e72dbb609cf905006d55588"
+# Model-enabled Linux builds change GPU submission. Pair each reviewed
+# execution identity with its own full manifest, even with the same compiler.
+MODEL_EXECUTION = "9e7fbbcaaceb3a0b21ef40a261b05ce4ced81efd9e68814ac5138c02885087e6"
+MODEL_MANIFEST = "302133c24b1ce9a0f561b6bba22d10546dc8f5b800dcb1cfdcda5267470fb2c8"
 CACHE_TAG = "cg18_6fd56f02_gcc15c8ed0_f2"
 MAPS = (52, 55, 56, 57, 60, 61, 62, 64, 65, 66, 67, 68, 71)
 # Zero is A.C. Test. Story IDs are one-based. Arena IDs follow map order.
@@ -79,13 +83,14 @@ def verify_player(manifest, folder, flavor, cps):
     require(manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= 65536,
             "Missing Project Phantasma execution manifest")
     data = json.loads(manifest.read_bytes())
-    opening = isinstance(data, dict) and data.get("identity") == OPENING_EXECUTION
-    if opening:
+    identity = data.get("identity") if isinstance(data, dict) else None
+    if identity != EXECUTION:
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
-        require(hashlib.sha256(canonical).hexdigest() == OPENING_MANIFEST,
-                "Unverified Project Phantasma opening build")
+        reviewed = ((OPENING_EXECUTION, OPENING_MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST))
+        require((identity, hashlib.sha256(canonical).hexdigest()) in reviewed,
+                "Unverified Project Phantasma player manifest")
     require(isinstance(data, dict) and data.get("schema") == 1 and data.get("profile") == "ENHANCED"
-            and (data.get("identity") == EXECUTION or opening) and flavor == 2 and cps
+            and flavor == 2 and cps
             and folder.parts[-4:] == (SERIAL, "gcc", "linux-x64", CACHE_TAG),
             "No verified Project Phantasma plan for this player and compiler")
 

@@ -13398,6 +13398,17 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
 
     /* ---- Page 0: portable toolchain ------------------------------------ */
     if (m->setup_needs_toolchain && m->setup_page == 0) {
+        if (!m->setup_tc_ready && !m->ensure_toolchain_with_progress_cb) {
+            ImGui::TextColored(col(th.warn), "Build tools unavailable");
+            ImGui::PushTextWrapPos(wrap_x);
+            ImGui::TextUnformatted("Restore the complete package, including its build tools, "
+                                   "then open the launcher again.");
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button("Quit", ImVec2(px(100), px(34))))
+                m->action = LNG_ACTION_QUIT;
+            ImGui::EndPopup();
+            return;
+        }
         const bool want_update =
             m->setup_tc_ready && m->setup_tc_update_available &&
             !m->setup_tc_update_skipped;

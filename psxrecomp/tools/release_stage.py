@@ -1093,7 +1093,7 @@ def stage_mods(build_path, stage, runtime_target=None, catalog_manifest=None,
     mods_src = os.path.join(build_path, 'mods')
     if not os.path.isdir(os.path.join(mods_src, 'bundled')):
         _die('no mod catalog staged at %s - build the runtime target first (the '
-             'framework stages both its own mods/builtin/packages and the '
+             'framework stages both its own runtime/features/builtin/packages and the '
              "title's packages into <exe-dir>/mods/bundled at build time; see "
              'docs/MOD_PACKAGES.md and bead beads-eio.3.101)'
              % os.path.join(mods_src, 'bundled'))
@@ -1139,7 +1139,7 @@ def stage_mods(build_path, stage, runtime_target=None, catalog_manifest=None,
             want |= {d for d in os.listdir(pkgs)
                      if os.path.isdir(os.path.join(pkgs, d))}
             origin = origin or 'source trees'
-    # A --mod-source tree (the framework's mods/builtin, typically) lists every
+    # A --mod-source tree (the framework's runtime/features/builtin, typically) lists every
     # builtin; the ones this title declined with EXCLUDE_BUILTIN_MODS are
     # meant to be absent, not missing.
     want -= excluded

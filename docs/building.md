@@ -24,6 +24,8 @@ AC1RECOMP_DIST_DIR="$PWD/dist/candidate" bash scripts/build_linux_packages.sh bo
 
 Run `python3 scripts/check_unity_install.py PATH` on the extracted tarball directory containing `ArmoredCoreLauncher`.
 
+The Linux packaging tools use `$XDG_CACHE_HOME/recomp-appimage-tools` (normally `~/.cache/recomp-appimage-tools`). The first packaging run fetches missing tools and the [AppImage startup runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108). The builder verifies their hashes and passes the cached runtime to `appimagetool`. The finished AppImage embeds it along with the offline game compiler. Players supply their discs and can generate and play offline.
+
 ## Windows from Linux
 
 Install the Windows Mono player module and the MinGW x64 toolchain. Keep the Linux player in `unity/build` and the Windows player in `unity/build-win`.

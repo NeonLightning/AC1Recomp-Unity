@@ -36,6 +36,7 @@ from sdk_progress import ProgressReporter  # noqa: E402
 from disc_companion import CompanionError, inspect_companion  # noqa: E402
 import psx_chd  # noqa: E402
 from toolchain_pack import (  # noqa: E402
+    BUNDLED_TOOLCHAIN_ONLY,
     ensure_toolchain as _ensure_toolchain_pack,
     resolve_toolchain_bin,
     toolchain_bin_runs,
@@ -332,7 +333,7 @@ def resolve_cue_bin(cue_path: Path) -> Path:
 
 
 def _find_recompiler_tool(project_root: Path, basename: str, env_name: str) -> Path:
-    env = os.environ.get(env_name, "").strip()
+    env = "" if BUNDLED_TOOLCHAIN_ONLY else os.environ.get(env_name, "").strip()
     if env:
         p = Path(env).expanduser()
         if p.is_file():
@@ -363,7 +364,7 @@ def _find_recompiler_tool(project_root: Path, basename: str, env_name: str) -> P
             c = d / name
             if c.is_file():
                 return c.resolve()
-    which = shutil.which(basename)
+    which = None if BUNDLED_TOOLCHAIN_ONLY else shutil.which(basename)
     if which:
         return Path(which).resolve()
     raise FileNotFoundError(
@@ -655,6 +656,8 @@ def _build_recompiler_targets(
 ) -> Path:
     """Configure recompiler/ and build `targets`. Returns the build directory."""
     if not activate_embedded_toolchain(project_root, progress):
+        if BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+            raise RuntimeError("Bundled compiler is missing or damaged. Restore the complete package.")
         if not download_toolchain or not ensure_toolchain_for_rebuild(
             project_root, progress, download=True
         ):
@@ -764,6 +767,10 @@ def _build_recompiler_targets(
         _pack_sysroot_cmake_args(clang_c, (*cmake_args, *extra_cmake_args))
     )
     cmake_args.extend(extra_cmake_args)
+    if BUNDLED_TOOLCHAIN_ONLY:
+        # Emitter repairs configure a separate CMake project, outside the
+        # game's top-level offline dependency policy.
+        cmake_args.append("-DPSX_DEPS_OFFLINE=ON")
 
     progress.log(" ".join(cmake_args))
     proc = subprocess.run(
@@ -942,7 +949,10 @@ def write_bios_emitter_stamp(
     configure does not report the fresh BIOS as STALE."""
     recompiler = load_sections(fw / profile_rel).get("recompiler", {})
     stem = recompiler.get("out_stem")
-    cmake = shutil.which("cmake")
+    if BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+        cmake = _tool_in_dir(resolve_toolchain_bin(fw.parent), "cmake")
+    else:
+        cmake = shutil.which("cmake")
     if not stem or not cmake:
         progress.log(f"emitter stamp skipped for {profile_rel} (no out_stem or cmake)")
         return
@@ -1195,7 +1205,9 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if args.project_root
         else config.parent
     )
-    activate_embedded_toolchain(project_root, progress)
+    if not activate_embedded_toolchain(project_root, progress) and BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+        progress.error("Bundled compiler is missing or damaged. Restore the complete package.", code=EXIT_ERROR)
+        return EXIT_ERROR
     secs = load_sections(config)
     game = secs.get("game") or {}
     prep = secs.get("prepare_disc") or {}
@@ -1748,6 +1760,8 @@ def _cmake_for_build_dir(build_dir: Path) -> Path:
     cached = _read_cmake_cache_entry(build_dir / "CMakeCache.txt", "CMAKE_COMMAND")
     if cached and Path(cached).is_file():
         return Path(cached)
+    if BUNDLED_TOOLCHAIN_ONLY:
+        raise RuntimeError("The build has no packaged CMake. Run setup again.")
     found = _which_tool("cmake")
     if found is None:
         raise RuntimeError(
@@ -2114,6 +2128,9 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if args.project_root
         else config.parent
     )
+    if BUNDLED_TOOLCHAIN_ONLY and not bundled_overlay_available(project_root):
+        progress.error("Bundled overlay tools are missing. Restore the complete package.", code=EXIT_ERROR)
+        return EXIT_ERROR
     build_dir = Path(args.build_dir).expanduser()
     if not build_dir.is_absolute():
         build_dir = (project_root / build_dir).resolve()
@@ -2164,11 +2181,17 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
             )
             return EXIT_ERROR
     elif not activate_embedded_toolchain(project_root, progress):
+        if BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+            progress.error("Bundled compiler is missing or damaged. Restore the complete package.",
+                           code=EXIT_ERROR)
+            return EXIT_ERROR
         if no_dl or not ensure_toolchain_for_rebuild(
             project_root, progress, download=True
         ):
             if not (shutil.which("cmake") or shutil.which("cmake.exe")):
                 progress.error(
+                    "Bundled compiler is missing. Restore the complete package."
+                    if BUNDLED_TOOLCHAIN_ONLY else
                     "No portable toolchain and no cmake on PATH. "
                     "Pass --toolchain-zip PATH, allow download, "
                     "or set PSXRECOMP_TOOLCHAIN_DIR / RETCOMM_TOOLCHAIN_DIR.",
@@ -2415,6 +2438,11 @@ def _overlay_walk_error(error: OSError) -> None:
     raise error
 
 
+def bundled_overlay_available(project_root: Path) -> bool:
+    kit = project_root / "overlay_toolchain"
+    return (kit / "compile_overlays.py").is_file() and (kit / "tcc").is_dir()
+
+
 def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progress) -> Optional[Path]:
     """Stage overlay_toolchain/ beside a built product so the runtime's autocompile gate is
     true for every player build (wave-5 F1), and name the compiler the wizard already has so
@@ -2431,12 +2459,14 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
 
         dl_cache = project_root / ".cache" / "overlay-toolchain"
         bundled = project_root / "overlay_toolchain"
-        if (bundled / "compile_overlays.py").is_file() and (bundled / "tcc").is_dir():
+        if bundled_overlay_available(project_root):
             tk = exe_dir / "overlay_toolchain"
             if sys.platform.startswith("linux") and bundled != tk:
                 _stage_linux_overlay_tree(bundled, tk)
             elif bundled.resolve() != tk.resolve():
                 shutil.copytree(bundled, tk, symlinks=True, dirs_exist_ok=True)
+        elif BUNDLED_TOOLCHAIN_ONLY:
+            raise FileNotFoundError("Bundled overlay tools are missing. Restore the complete package.")
         else:
             # Runtime DLLs only from the emitter's own directory, never from PATH: Git's
             # mingw64 on PATH carries the MSVCRT runtime, which is the 0xC0000139 trap.

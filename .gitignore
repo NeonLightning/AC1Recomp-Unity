@@ -105,13 +105,11 @@ starvation_dump.jsonl
 *.xdelta
 *.vcdiff
 
-# Personal soundtracks
-/mods/music/
-/mods/*/dump/
-/mods/*/replacement/
-/mods/videos/
-/mods/texture-packs/*/fmvs/
-/mods/texture-packs/*/dumps/
+# User data and unpacked preview files
+/features/
+/runtime/
+/replacements/
+/mods/
 
 # Unity project sources only
 /unity/Bridge/Unity/Library/

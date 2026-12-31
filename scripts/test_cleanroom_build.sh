@@ -24,7 +24,9 @@ if [[ $disc == *.[cC][uU][eE] ]];then
     [[ -n $bin && $bin != */* && $bin != *$'\n'* && -f $(dirname "$disc")/$bin ]]
     mounts+=(-v "$(dirname "$disc")/$bin:/disc/$bin:ro")
 fi
-docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+container=()
+if [[ -n ${AC1_SCAN_CONTAINER:-} ]]; then container=(--name "$AC1_SCAN_CONTAINER"); fi
+docker run --rm "${container[@]}" -i --network none --user "$(id -u):$(id -g)" \
     -v "$image:/package:ro" "${mounts[@]}" -v "$output:/result" \
     -e HOME=/tmp/home -e RECOMPLAUNCHER=1 -e RECOMPLAUNCHER_DATA=/result \
     -e BUILD_JOBS="$jobs" -e CMAKE_BUILD_PARALLEL_LEVEL="$jobs" \
@@ -51,7 +53,12 @@ if [[ -n $3 ]];then choice=("--mission-cache=$3");fi
 policy=${3:-combat}
 printf 'Testing setup policy %s\n' "${3:-package default}"
 "$entry" --prepare "${choice[@]}" "--ac1=$2"
-cd /result
+for folder in saves mods/installed replacements runtime/features/bundled; do
+    test -d "/result/$folder"
+done
+test -z "$(find /result/mods -type f -print -quit)"
+test ! -e /result/launcher.ini
+cd /result/runtime
 test -x AC1
 test -s AC1.execution.json
 grep -q 'PSX_HAVE_VULKAN=1' cache/build/build.ninja
@@ -59,7 +66,7 @@ grep -aq 'vulkan: device =' AC1
 if [[ $1 == tar ]];then
     sdk=('/tmp/clean game/runtime/toolchain')
 else
-    sdk=(/result/cache/ACRecomp/toolchain-*)
+    sdk=(/result/runtime/cache/ACRecomp/toolchain-*)
 fi
 test "${#sdk[@]}" = 1
 for pair in CMAKE_C_COMPILER:bin/clang CMAKE_CXX_COMPILER:bin/clang++ CMAKE_MAKE_PROGRAM:bin/ninja CMAKE_SYSROOT:sysroot;do

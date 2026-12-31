@@ -4,15 +4,16 @@ Play **Armored Core**, **Project Phantasma** and **Master of Arena** on Windows 
 
 AC1Recomp recompiles each game on your computer from your own US PlayStation disc image. The download includes the launcher, Unity player, OpenBIOS and offline compiler. You can set up and play without installing the Unity Editor or a separate compiler. Disc images and generated game code stay on your machine.
 
-[Download 0.4.1](https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/0.4.1) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
+[Download 0.4.2](https://github.com/NeonLightning/AC1Recomp-Unity/releases/tag/0.4.2) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
 
-<a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+<a href="https://recomplauncher.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## What’s new in 0.4.1
+## What’s new in 0.4.2
 
-- **Project Phantasma and Master of Arena** show a game-specific loading screen before the opening movie. Loading a savestate skips that screen.
-- **Master of Arena** now reads ahead for missions and arena battles on both discs, including supported Undub layouts. On Linux, **Combat focused** also builds shared battle and movie code during setup.
-- **New profiles start at 30 FPS.** Turn off **Lock to 30 FPS** under **Video** for 60 FPS. The [video guide](docs/video.md) explains how frame skipping and interpolation interact with this setting.
+- **Game → Local Mods** lets you install HUD and model packs. The [optional examples](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.4.2/AC1Recomp-0.4.2-mod-source.zip) include Hangar Clock, ten Solstice packs and an offline model viewer.
+- **Built-in settings** now live in the same tabs in the main launcher and the individual game launchers. Find Undub and 8 MB RAM in **System**, texture packs and movies in **Video**, and Target Assist in **Controls**.
+- **Linux setup** prepares shared combat and movie code for the new game builds. **Windows** compiles missing code during play, so the first visit to a mission or arena can stutter. Windows testing used Wine on Linux.
+- **Updating from 0.4.1?** [Back up your saves](docs/saves.md), install in a fresh folder, and run setup once per game. After that, you can change mods without rebuilding.
 
 ## What you can do
 
@@ -50,7 +51,7 @@ For **Master of Arena**, supply both discs in order during setup. When the game 
 
 ### Loading and performance
 
-Start with **Vulkan at 4×**. If a busy arena slows down, try **Dynamic resolution** before lowering the output resolution. The [video and audio guide](docs/video.md) explains frame pacing, filtering, bezels and enhanced audio.
+New profiles start at 30 FPS. Turn off **Video → Lock to 30 FPS** for 60 FPS. Start with **Vulkan at 4×**. If a busy arena slows down, try **Dynamic resolution** before lowering the output resolution. The [video and audio guide](docs/video.md) explains frame pacing, filtering, bezels and enhanced audio.
 
 The player reuses matching compiled code between runs. On Linux, use **Mission cache** to choose when to build it. **Quick setup** gets you to the game sooner but may leave more work for the first visit. [Compare all four modes](docs/setup.md#mission-cache).
 
@@ -64,7 +65,7 @@ The player reuses matching compiled code between runs. On Linux, use **Mission c
 | Project Phantasma | 60.0 | 1.47× | Untested |
 | Master of Arena | 59.9 | 1.86× | Untested |
 
-We tested the 0.4.1 AppImage on CachyOS at 720p with Vulkan and 4× internal resolution. Each average uses 15-second gameplay samples. Normal play was capped at 60 FPS. Fast-forward targeted 4× in a separate run.
+These figures are from the 0.4.1 AppImage on CachyOS at 720p with Vulkan and 4× internal resolution. Each average uses 15-second gameplay samples. Normal play was capped at 60 FPS. Fast-forward targeted 4× in a separate run.
 
 ## Controls and saves
 
@@ -87,15 +88,19 @@ Press **Esc** or **Guide** to open the menu. Use **Enter** or **A** to enter a s
 
 **Moving from the original AC1Recomp?** Back up both save folders first. The three games share raw PlayStation cards. Each game determines which saves it can import. Compatible offline states load in the newer player with the same game, disc, BIOS and Undub setting. Keep your originals and save new progress in another slot. [Save locations and one-way import](docs/saves.md)
 
-## Configuring mods
+## Launcher settings
 
-**The AC1 US 1.1 Undub patch also works with US 1.0.** Select your original 1.0 image and use **Mods → Undub → Import Xdelta** in the standalone launcher. Import the 1.1 patch, check for **Imported**, enable **Undub** and play. The launcher applies it while reading the disc. Applying the patch directly with an external patcher requires US 1.1.
+**The AC1 US 1.1 Undub patch also works with US 1.0.** Select your original 1.0 image and use **System → General & Undub → Import Xdelta** in the standalone launcher. Import the 1.1 patch, check for **Imported**, enable **Undub** and play. The launcher applies it while reading the disc. Applying the patch directly with an external patcher requires US 1.1.
 
 Project Phantasma has its own patch. Master of Arena uses one patch per disc. [Undub instructions for all five discs](docs/undub.md)
 
 <a id="original-movie-scaling"></a>
 
-Use **Mods** to load [HD textures, custom movies and soundtracks](docs/replacements.md). To change how the original videos look without replacing them, try [original movie scaling](docs/video.md#original-movie-scaling).
+Open **Video** for resolution, PGXP, filters, CRT effects, bezels, HD textures and custom FMVs. Choose **Audio** for music replacements. **System** includes 8 MB RAM, CD speed and rewind. **Cheats** lists the effects for the selected game. Target Assist lives under **Controls → Scheme**.
+
+Open **Game → Local Mods** to manage installed add-ons. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
+
+Keep user files in `saves/`, `replacements/` and `mods/`. The launcher stores built-in features and settings under `runtime/`. See [installing local mods](docs/setup.md#recomplauncher), [making HUD and model mods](docs/modding.md), [replacement folders](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
 
 ## Achievements and multiplayer
 

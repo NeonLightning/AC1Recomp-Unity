@@ -6,23 +6,31 @@ kit=$(realpath "${1:?Pass the extracted Linux kit directory}")
 profile=$(realpath "${2:?Pass a prepared three-game data directory}")
 out=$PWD/build/linux
 [[ "$profile" != "$out" && -x "$kit/ArmoredCoreLauncher" ]]
-for exe in AC1 ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena; do
-    test -x "$profile/$exe" || { echo "Missing $exe" >&2; exit 1; }
+runtime="$out/runtime"
+data="$profile/runtime"
+games=(AC1 ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena)
+for exe in "${games[@]}"; do
+    test -x "$data/$exe" || { echo "Missing $exe" >&2; exit 1; }
+    test -f "$data/$exe.execution.json"
+    test -x "$kit/$exe"
 done
-test -f "$profile/unity-player/libAC1Frontend.so"
-mkdir -p "$out"/{cache,logs,saves,mods}
-# Do not import the machine-specific CMake cache, saves, logs or preferences.
-rsync -a --exclude=/overlay_toolchain/clang-sdk --exclude=/overlay_toolchain/compiler.txt --exclude=/cache --exclude=/logs --exclude=/saves --exclude=/mods \
-    --exclude=settings.toml --exclude=keybinds.ini --exclude=input.ini \
+test -f "$kit/runtime/setup-files.json"
+test -f "$data/unity-player/libAC1Frontend.so"
+# The extracted hosts stay at the root. Their generated players run from
+# runtime/build-release, with settings and shared saves outside that build.
+mkdir -p "$runtime"/{build-release,cache,logs,undub} "$out"/{saves,mods/installed,replacements}
+rsync -a "$kit/runtime/" "$runtime/"
+rsync -a --exclude='settings.toml' --exclude='keybinds.ini' --exclude='input.ini' \
     --exclude='overlay_captures*' --exclude='*.pst' --exclude='*.mcd' \
-    --exclude='/*_Data' \
-    "$profile/" "$out/"
-rsync -a "$kit/runtime/scripts/" "$out/scripts/"
-rsync -a --ignore-existing "$profile/mods/" "$out/mods/"
-for path in mods/*/replacement mods/undub; do
-    [[ -d "$path" ]] || continue
-    mkdir -p "$out/$path"
-    rsync -a --ignore-existing --exclude=TRACKS.windows.txt "$path/" "$out/$path/"
+    "$data/games/" "$runtime/games/"
+for exe in "${games[@]}"; do
+    install -m 755 "$kit/$exe" "$out/$exe"
+    install -m 755 "$data/$exe" "$runtime/build-release/$exe"
+    cp -p "$data/$exe.execution.json" "$runtime/build-release/"
+done
+for path in mods/installed replacements runtime/undub; do
+    [[ ! -d "$profile/$path" ]] || rsync -a --ignore-existing "$profile/$path/" "$out/$path/"
 done
 install -m 755 "$kit/ArmoredCoreLauncher" "$out/ArmoredCoreLauncher"
-python3 -B scripts/linux_overlay_sdk.py "$out/overlay_toolchain"
+cp -p "$kit/recomplauncher.json" "$out/"
+python3 -B scripts/linux_overlay_sdk.py "$runtime/overlay_toolchain"

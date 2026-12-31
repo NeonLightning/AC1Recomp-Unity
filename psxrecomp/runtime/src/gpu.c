@@ -11,6 +11,9 @@
  */
 
 #include "gpu.h"
+#ifdef AC1_MODEL_MODS
+#include "ac_model.h"
+#endif
 #include "gpu_gl_renderer.h"
 #include "mod_texture_banks.h"
 #include "display_scanout.h"
@@ -7934,6 +7937,15 @@ static void gp0_execute_command(void) {
 }
 
 static void gp0_dispatch_command(uint8_t opcode) {
+#ifdef AC1_MODEL_MODS
+    if (ac_model_enabled && opcode >= 0x20 && opcode <= 0x3f &&
+        ac_model_face(gp0_cmd_source_addr, gp0_cmd_buf, gp0_words_needed, draw_offset_x, draw_offset_y)) {
+        /* Even a replaced polygon updates the guest texture page latch. */
+        if (opcode & 4u)
+            set_tpage_from_poly((uint16_t)(gp0_cmd_buf[(opcode & 16u) ? 5 : 4] >> 16));
+        return;
+    }
+#endif
     switch (opcode) {
         case 0x00:
         case 0x01:

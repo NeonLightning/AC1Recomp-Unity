@@ -497,6 +497,9 @@ static int python_env_usable(const char* env) {
 
 /* Prefer portable pack CPython (Retro / cmake-clang-v1), then system. */
 static int find_python(char* out, size_t cap) {
+#if defined(_WIN32) && defined(PSX_BUNDLED_TOOLCHAIN)
+    return find_toolchain_python(out, cap);
+#endif
     const char* env = getenv("RETCOMM_PYTHON");
     if (python_env_usable(env)) {
         snprintf(out, cap, "%s", env);
@@ -896,6 +899,31 @@ static int resolve_toolchain_stamp(char* out, size_t cap) {
 }
 
 static int resolve_toolchain_bin(char* out, size_t cap) {
+#if defined(_WIN32) && defined(PSX_BUNDLED_TOOLCHAIN)
+    /* An extracted game keeps the SDK under runtime/. The managed
+     * adapter provides the installation path for its writable project. */
+    const char* managed = getenv("RECOMPLAUNCHER_DATA");
+    char package[1400];
+    const char* base = getenv("RETCOMM_TOOLCHAIN_DIR");
+    if (!managed || !managed[0]) {
+        if (!g_project_root[0] ||
+            !join_path(package, sizeof(package), g_project_root, "toolchain"))
+            return 0;
+        base = package;
+    }
+    static const char* required[] = {
+        "retcomm-toolchain.json", "python/python.exe", "bin/cmake.exe", "bin/ninja.exe",
+        "bin/clang.exe", "bin/clang++.exe", "bin/ld.lld.exe", "bin/llvm-ar.exe",
+        "bin/llvm-ranlib.exe", NULL};
+    if (!base || !base[0])
+        return 0;
+    for (int i = 0; required[i]; ++i) {
+        char item[1600];
+        if (!join_path(item, sizeof(item), base, required[i]) || !path_is_file(item))
+            return 0;
+    }
+    return join_path(out, cap, base, "bin");
+#endif
     /* Fresh ensure-toolchain result (bin directory). */
     if (g_cli_toolchain_bin[0]) {
         char resolved[1400];
@@ -1113,6 +1141,11 @@ static void activate_toolchain_path(void) {
 }
 
 static int find_cmake(char* out, size_t cap) {
+#if defined(_WIN32) && defined(PSX_BUNDLED_TOOLCHAIN)
+    char bundled[1400];
+    return resolve_toolchain_bin(bundled, sizeof(bundled)) &&
+           join_path(out, cap, bundled, "cmake.exe") && path_is_file(out);
+#endif
     const char* env = getenv("CMAKE");
     if (env && env[0] && path_is_file(env)) {
         snprintf(out, cap, "%s", env);
@@ -1277,6 +1310,7 @@ static int try_retcomm_src_current(const char* start, char* out, size_t cap) {
 }
 
 static int discover_project_root(char* out, size_t cap) {
+#if !defined(_WIN32) || !defined(PSX_BUNDLED_TOOLCHAIN)
     const char* env_name =
         cfg_or(g_cfg->project_root_env, "PSXRECOMP_PROJECT_ROOT");
     const char* env = getenv(env_name);
@@ -1284,11 +1318,20 @@ static int discover_project_root(char* out, size_t cap) {
         snprintf(out, cap, "%s", env);
         return 1;
     }
+#endif
 
     /* Packaged setup hosts live beside their SDK. An archive extracted
      * inside a development checkout must never use that checkout's
      * generated markers, build directory, or disc configuration. */
-    char exe_dir[1024], index_path[1100];
+    char exe_dir[1024], index_path[1100], runtime_dir[1100];
+    if (resolve_host_exe_dir(exe_dir, sizeof(exe_dir)) &&
+        join_path(runtime_dir, sizeof(runtime_dir), exe_dir, "runtime") &&
+        join_path(index_path, sizeof(index_path), runtime_dir, "setup-files.json") &&
+        path_is_file(index_path)) {
+        if (!looks_like_project_root(runtime_dir)) return 0;
+        snprintf(out, cap, "%s", runtime_dir);
+        return 1;
+    }
     if (resolve_host_exe_dir(exe_dir, sizeof(exe_dir)) &&
         join_path(index_path, sizeof(index_path), exe_dir, "setup-files.json") &&
         path_is_file(index_path)) {
@@ -4230,6 +4273,10 @@ static int host_toolchain_is_ready(void) {
     g_tc_repair_note[0] = '\0';
 #if !defined(_WIN32)
     return host_system_toolchain_ready();
+#elif defined(PSX_BUNDLED_TOOLCHAIN)
+    char python[1400];
+    activate_toolchain_path();
+    return host_portable_cmake_ready() && find_toolchain_python(python, sizeof(python));
 #endif
     migrate_legacy_psxrecomp_toolchain();
     /* Wizard open: drop broken latest/ before treating the pack as ready. */
@@ -4402,7 +4449,7 @@ static int host_toolchain_update_available(char* local_ver, size_t local_cap,
         local_ver[0] = '\0';
     if (remote_ver && remote_cap)
         remote_ver[0] = '\0';
-#if !defined(_WIN32)
+#if !defined(_WIN32) || defined(PSX_BUNDLED_TOOLCHAIN)
     return 0;
 #endif
     if (skip && skip[0] && skip[0] != '0')
@@ -4444,7 +4491,12 @@ static int host_ensure_toolchain_with_progress(
              "Native build tools are missing. Install CMake, Ninja, Python 3, "
              "and C/C++ compilers with your package manager, then check tools again.");
     return 0;
-#endif
+#elif defined(PSX_BUNDLED_TOOLCHAIN)
+    if (host_toolchain_is_ready())
+        return 1;
+    snprintf(err_msg, err_cap, "Bundled build tools are missing or damaged. Restore the complete package.");
+    return 0;
+#else
     migrate_legacy_psxrecomp_toolchain();
     activate_toolchain_path();
     if (!force && host_portable_cmake_ready())
@@ -4525,6 +4577,7 @@ static int host_ensure_toolchain_with_progress(
              "No portable toolchain found. Enable automatic download, pick a "
              "cmake-clang-v1 zip, or set RETCOMM_TOOLCHAIN_DIR.");
     return 0;
+#endif
 }
 
 /* Rebuild-time fallback if the wizard step was skipped / cache pruned. */
@@ -4978,9 +5031,13 @@ static int write_windows_deferred_rebuild_helper(int force_pgo,
             "  ping -n 2 127.0.0.1 >NUL\r\n"
             "  goto waitloop\r\n"
             ")\r\n"
-            "echo Ensuring toolchain...\r\n"
             "cd /d \"%%ROOT%%\"\r\n"
             "if defined TC_BIN set \"PATH=%%TC_BIN%%;%%PATH%%\"\r\n"
+#if defined(PSX_BUNDLED_TOOLCHAIN)
+            "echo Using bundled build tools...\r\n");
+#define REBUILD_TC_FLAGS "--no-toolchain-download "
+#else
+            "echo Ensuring toolchain...\r\n"
             "\"%%PYTHON%%\" \"%%CLI%%\" ensure-toolchain --project-root \"%%ROOT%%\"\r\n"
             "if errorlevel 1 (\r\n"
             "  echo.\r\n"
@@ -4989,21 +5046,24 @@ static int write_windows_deferred_rebuild_helper(int force_pgo,
             "  pause\r\n"
             "  exit /b 1\r\n"
             ")\r\n");
+#define REBUILD_TC_FLAGS ""
+#endif
     if (force_pgo) {
         fprintf(f,
                 "echo PGO optimize (instrument + train + rebuild)...\r\n"
                 "\"%%PYTHON%%\" \"%%CLI%%\" rebuild --project-root \"%%ROOT%%\" "
                 "--config \"%%CONFIG%%\" --build-dir \"%%BUILD_DIR%%\" "
                 "--target \"%%TARGET%%\" --exe-basename \"%%EXE_BASE%%\" "
-                "--disc \"%%DISC%%\" --force-pgo --pgo-video\r\n");
+                REBUILD_TC_FLAGS "--disc \"%%DISC%%\" --force-pgo --pgo-video\r\n");
     } else {
         fprintf(f,
                 "echo Building...\r\n"
                 "\"%%PYTHON%%\" \"%%CLI%%\" rebuild --project-root \"%%ROOT%%\" "
                 "--config \"%%CONFIG%%\" --build-dir \"%%BUILD_DIR%%\" "
                 "--target \"%%TARGET%%\" --exe-basename \"%%EXE_BASE%%\" "
-                "--no-pgo --prune-after build-intermediates\r\n");
+                REBUILD_TC_FLAGS "--no-pgo --prune-after build-intermediates\r\n");
     }
+#undef REBUILD_TC_FLAGS
     fprintf(f,
             "if errorlevel 1 (\r\n"
             "  echo.\r\n"
@@ -5793,8 +5853,13 @@ void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
         gi->relaunch_after_rebuild = 1;
         gi->setup_needs_toolchain = 1;
         gi->toolchain_is_ready = host_toolchain_is_ready;
+#if defined(PSX_BUNDLED_TOOLCHAIN)
+        gi->ensure_toolchain_with_progress = NULL;
+        gi->toolchain_update_available = NULL;
+#else
         gi->ensure_toolchain_with_progress = host_ensure_toolchain_with_progress;
         gi->toolchain_update_available = host_toolchain_update_available;
+#endif
         gi->toolchain_repair_note = host_toolchain_repair_note;
         /* Settings → SYSTEM: PGO on existing generated C (no wizard). */
         gi->pgo_optimize_with_progress = host_pgo_optimize;

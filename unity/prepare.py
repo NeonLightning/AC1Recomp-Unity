@@ -469,8 +469,26 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
         # The v11 state, machine contracts and emitter are unchanged.
         film_moa=('(entry == 0x80011d84u && codegen == 0x6fd56f02u && '
                   'execution == 0x81739d13u)')
+        # The post-GTE projection observer and GP0 substitution changed the
+        # runtime digests. Neither adds a v11 section. Limit peer imports
+        # to these release players, even when two titles share a digest.
+        # Entry, previous Linux, previous Windows, new Linux, new Windows.
+        model_profiles = (
+            ('80011e6c', 'ceb7a4da', 'c2905d0b', '01fd9acd', '41c1fd7b'),
+            ('80011e94', 'b79a1726', '53e540a1', '9e7fbbca', 'b6b393b8'),
+            ('80011d84', '81739d13', '53e540a1', 'a887647a', 'b6b393b8'),
+        )
+        model_readers, model_imports = [], []
+        for game, old_linux, old_win, linux_id, win_id in model_profiles:
+            dest, peer = (win_id, linux_id) if windows else (linux_id, win_id)
+            reader = (f'(entry == 0x{game}u && codegen == 0x6fd56f02u && '
+                      f'execution == 0x{dest}u)')
+            model_readers.append(reader)
+            allowed = ' || '.join(f'h[8] == 0x{p}u' for p in (old_linux, old_win, peer))
+            model_imports.append(f'({reader} && ({allowed}))')
+        model_player = '(' + ' || '.join(model_readers) + ')'
         quiet_player='('+' || '.join((quiet_ac1,quiet_pp,film_ac1,film_pp,film_moa))+')'
-        destinations+=' && !'+quiet_player
+        destinations+=' && !'+quiet_player+' && !'+model_player
         pairs=['h[8] == 0xb5399905u']
         for i,current in enumerate(profiles[1:],1):
             older=' || '.join('h[8] == '+p for p in (prior if i < len(contact_prior) else contact_prior)[:i])
@@ -495,7 +513,7 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
             for i,dest in enumerate(mission_ids) for src in mission_ids[:i])
         receiving=('((codegen == 0x7f88aa51u && (execution == 0x53e540a1u || execution == 0x20e1e9b5u))'
                    ' || ('+mission_build+' && execution == 0x53e540a1u))')
-        receiving='('+receiving+' || '+quiet_player+')'
+        receiving='('+receiving+' || '+quiet_player+' || '+model_player+')'
         header=header.replace(guard,'('+guard+' && !'+receiving+')')
         old=' || '.join('h[8] == '+p for p in ('0xb5399905u',)+profiles)
         # Upgrade the first preview's portable-call profile to the enhanced
@@ -507,7 +525,10 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
                  ' || (('+mission_upgrade+') && '
                  'execution == 0x53e540a1u && h[8] == 0x53e540a1u)')
         old_mission=' || '.join('h[4] == '+s for s in mission_ids)
-        upgrade+=(' || ('+quiet_player+' && ((h[4] == 0x7f88aa51u && '
+        # Keep the reviewed older compiler/ABI imports. Current-emitter
+        # slots for model players must take the strict release path below.
+        legacy_player='('+quiet_player+' || ('+model_player+' && h[4] != codegen))'
+        upgrade+=(' || ('+legacy_player+' && ((h[4] == 0x7f88aa51u && '
                   '(h[8] == 0x20e1e9b5u || h[8] == 0x53e540a1u)) || '
                   '(('+old_mission+') && h[8] == 0x53e540a1u)))')
         # The PP timer implementation changes the block-audio and machine-time
@@ -540,12 +561,22 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
             upgrade += (' || (codegen == 0x6fd56f02u && h[4] == codegen && '
                         'h[2] == 0xc4daeb88u && h[5] == 0x20027u && (' + matched + '))')
 
+        upgrade += (' || (h[4] == codegen && h[2] == 0xc4daeb88u && '
+                    'h[5] == 0x20027u && (' + ' || '.join(model_imports) + '))')
         header=header.replace(match,'const int previous = '+receiving+
                               ' ? ((h[4] == 0xb493b3fau && ('+old+')) || '+upgrade+
                               ') : h[4] == codegen && ')
         (out/'unity_compat.h').write_text(header)
         change('#include "ac_state_compat.h"','#include "unity_compat.h"')
     if src.name=='main.cpp':
+        if windows:
+            # The Unity child writes to a file. Windows treats line buffering
+            # as full buffering and can lose short save and mod diagnostics.
+            change('std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ);',
+                   '''if (std::getenv("AC1_UNITY_RENDER_CHILD"))
+        std::setvbuf(stderr, nullptr, _IONBF, 0);
+    else
+        std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ);''')
         live=(src.parent/'ac_live_menu.inc').read_text()
         live='''extern "C" int ac1_vk_ceiling(void);
 extern "C" void ac1_vk_resolution(int,int);

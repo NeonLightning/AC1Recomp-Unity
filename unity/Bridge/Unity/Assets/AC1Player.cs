@@ -45,6 +45,7 @@ public sealed class AC1Player : MonoBehaviour
     string logged;
     AC1Display display;
     AC1Menu menu;
+    AC1HudMods hudMods;
     AC1Geometry geometry;
     System.Func<System.IntPtr,int,bool> receive;
     bool hasFrame;
@@ -290,6 +291,7 @@ public sealed class AC1Player : MonoBehaviour
             if (!hasFrame) {
                 if (!presentable) return;
                 hasFrame=true;
+                hudMods=AC1HudMods.Open();
                 Debug.Log("AC1 first frame");
             }
             if (!mesh) {
@@ -417,6 +419,8 @@ public sealed class AC1Player : MonoBehaviour
         if (hasFrame && mission.Visible) mission.Draw(hudFont,session);
         if (hasFrame) menu?.DrawCounter();
         if (hasFrame) menu?.DrawCacheStatus(mission.Visible);
+        if (hudMods!=null && Event.current.type==EventType.Repaint)
+            hudMods.Draw(menu,mission.Visible,session.Error!=null,session.CombatActive,movieFilter>=0);
         menu?.Draw();
         if (session.Error != null) GUI.Label(new Rect(16,16,700,60), session.Error);
         if (AC1Performance.Detail && Event.current.type==EventType.Repaint)

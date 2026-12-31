@@ -15,8 +15,22 @@ def check(folder):
     root=folder.resolve()
     runtime=root/'runtime'
     launch=root/'ArmoredCoreLauncher'
-    programs=[launch,*(runtime/name for name in TITLES.values())]
+    programs=[launch,*(root/name for name in TITLES.values())]
+    folders={'saves','runtime','mods','replacements'}
+    expected_root=folders | {p.name for p in programs} | {'recomplauncher.json'}
+    require({p.name for p in root.iterdir()} == expected_root, 'Unexpected setup package layout')
+    for name in folders:
+        directory=root/name
+        require(directory.is_dir() and not directory.is_symlink(), name)
+        if name!='runtime':
+            require(not any(directory.iterdir()), 'Unexpected user content in '+name)
+            require(not (runtime/name).exists(), 'Duplicate data folder '+name)
+    features=runtime/'features'/'bundled'
+    require(any(features.glob('*/*/manifest.toml')), 'No built-in features in runtime')
+    require(not (runtime/'features'/'state.toml').exists(), 'Packaged personal feature settings')
     profile=json.loads((root/'recomplauncher.json').read_text())
+    require(profile['folders']['mods']==[{'path':'{data}/mods/installed'}],
+            'Wrong local mod installation path')
     for operation in ('start','prepare'):
         require(launch.name in profile[operation]['program'],operation+' bypasses launcher')
     require(len(profile['games']) == len(TITLES), 'Expected three game entries')

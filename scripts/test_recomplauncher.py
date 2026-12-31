@@ -21,11 +21,12 @@ class ManagedLaunch(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        self.data = self.root / 'recompdata'
+        self.profile = self.root / 'recompdata'
+        self.data = self.profile / 'runtime'
         (self.root / 'setup-files.json').write_text('{}')
         self.version = adapter.digest(self.root / 'setup-files.json')
         self.enterContext(patch.object(adapter, 'INSTALL', self.root))
-        self.enterContext(patch.dict(os.environ, RECOMPLAUNCHER_DATA=str(self.data)))
+        self.enterContext(patch.dict(os.environ, RECOMPLAUNCHER_DATA=str(self.profile)))
 
     def play(self, *args):
         with patch.object(sys, 'argv', ['adapter', *args]), patch.object(
@@ -48,9 +49,41 @@ class ManagedLaunch(unittest.TestCase):
                             'echo "$RECOMPLAUNCHER_DATA"\necho "$RETCOMM_TOOLCHAIN_DIR"\n')
         launcher.chmod(0o755)
         sdk = self.data / 'cache/ACRecomp/toolchain-test'
-        sdk.mkdir(parents=True)
-        result = subprocess.check_output(['sh', self.root / 'AppRun'], env=env, text=True)
-        self.assertEqual(result.splitlines(), [str(self.data), str(sdk)])
+        files = ('bin/clang', 'bin/clang++', 'bin/cmake', 'bin/ninja', 'bin/llvm-ar',
+                 'bin/llvm-ranlib', 'python/bin/python3', 'bin/ld.lld')
+        resources = ('retcomm-toolchain.json', 'deps/lib/libSDL3.a', 'deps/lib/libz.a',
+                     'sysroot/usr/include/GL/gl.h', 'sysroot/usr/include/curl/curl.h',
+                     'sysroot/usr/lib/x86_64-linux-gnu/libGL.so',
+                     'sysroot/usr/lib/x86_64-linux-gnu/libcurl.so')
+        for tool in files + resources:
+            src = launcher.parent.parent / 'toolchain' / tool
+            src.parent.mkdir(parents=True, exist_ok=True)
+            src.write_text('cached from package')
+            if tool in files:
+                src.chmod(0o755)
+        overlay = sdk.parent / 'overlays/cache/keep'
+        for damage in ('fresh', 'missing', 'empty', 'linker', 'metadata', 'sysroot', 'reuse'):
+            if damage == 'missing':
+                (sdk / 'bin/cmake').unlink()
+            if damage == 'empty':
+                (sdk / 'python/bin/python3').write_bytes(b'')
+            if damage == 'linker':
+                (sdk / 'bin/ld.lld').chmod(0o644)
+            if damage == 'metadata':
+                (sdk / 'retcomm-toolchain.json').unlink()
+            if damage == 'sysroot':
+                (sdk / resources[-1]).write_bytes(b'')
+            if damage == 'reuse':
+                # A healthy SDK remains usable without a second copy.
+                (launcher.parent.parent / 'toolchain/bin/clang').unlink()
+            result = subprocess.check_output(['sh', self.root / 'AppRun'], env=env, text=True)
+            self.assertEqual(result.splitlines(), [str(self.profile), str(sdk)])
+            if damage == 'fresh':
+                overlay.write_text('user cache')
+            self.assertEqual(overlay.read_text(), 'user cache')
+            self.assertTrue(all((sdk / n).read_text() == 'cached from package' for n in files + resources))
+            self.assertTrue(all(os.access(sdk / n, os.X_OK) for n in files))
+            self.assertFalse(list(sdk.parent.glob('.toolchain.*')))
 
     def test_focused_inputs_reach_the_writable_setup_project(self):
         from setup_release import MISSION_INPUTS
@@ -73,7 +106,7 @@ class ManagedLaunch(unittest.TestCase):
         self.assertEqual(PROFILE['repo'], 'NeonLightning/AC1Recomp-Unity')
         self.assertNotIn('retroachievements', PROFILE)
         self.assertEqual(PROFILE['saves'], ['{data}/saves'])
-        self.assertEqual(PROFILE['prepare']['done'], ['{data}/games/prepared.json'])
+        self.assertEqual(PROFILE['prepare']['done'], ['{data}/runtime/games/prepared.json'])
         self.assertTrue(PROFILE['prepare']['keeps_copy'])
         for operation in ('start', 'prepare'):
             programs = PROFILE[operation]['program']
@@ -128,7 +161,8 @@ class ManagedLaunch(unittest.TestCase):
                 result, call = self.play(*game['args'], '--disc=' + str(slot))
                 self.assertEqual(result, 0)
                 self.assertIn(path, call.args[0])
-                self.assertIn(self.data / 'saves', call.args[0])
+                self.assertIn(self.profile / 'saves', call.args[0])
+                self.assertEqual(call.kwargs['cwd'], self.data)
                 self.assertIn('--no-launcher', call.args[0])
                 for choice, value in [('on','1'), ('off','0')]:
                     with patch.dict(os.environ, AC1_LOCK_30FPS='0' if value=='1' else '1'):
@@ -138,16 +172,89 @@ class ManagedLaunch(unittest.TestCase):
                         self.assertEqual(os.environ['AC1_LOCK_30FPS'], value)
         self.assertEqual(set(ready), set(adapter.TITLES))
 
+    def test_local_mods_and_feature_groups(self):
+        settings = {s['id']:s for s in PROFILE['settings']}
+        mods = PROFILE['mods']
+        self.assertEqual(mods['loader'], 'folder')
+        self.assertEqual(mods['starts_with'], ['manifest.toml'])
+        stores = mods.get('stores', {})
+        if 'gamebanana' in stores:
+            self.assertIs(type(stores['gamebanana']), int)
+            self.assertGreater(stores['gamebanana'], 0)
+        self.assertEqual([s['id'] for s in PROFILE['settings'] if s['group'] == 'Mods'], ['local_mod_menu'])
+        self.assertEqual(PROFILE['folders']['mods'][0]['path'], '{data}/mods/installed')
+        self.assertEqual(PROFILE['folders']['replacements'][0]['path'], '{data}/replacements')
+        self.assertEqual(PROFILE['config'][0]['file'][0]['path'], '{data}/runtime/settings.toml')
+        self.assertTrue(all(g['opens']=='game' and g['console']=='ps1' for g in PROFILE['games']))
+        self.assertEqual(settings['local_mod_menu']['choices'][0]['args'], [])
+        self.assertEqual(settings['local_mod_menu']['choices'][1]['args'], ['--mods-menu'])
+        for group, names in {
+                'Video': ('mod_resolution','mod_filter','mod_pgxp','mod_post','mod_crt','mod_textures','mod_bezel','movies'),
+                'System': ('undub','mod_ram','mod_cdspeed','mod_rewind','mod_loading'),
+                'Audio': ('mod_audio','music'), 'Controls': ('target_assist',),
+                'Cheats': ('cheat_ap','cheat_time','cheat_parts')}.items():
+            for name in names:
+                self.assertEqual(settings[name]['group'], group)
+        self.assertIn('disables RetroAchievements',settings['target_assist']['help'])
+        self.assertEqual(settings['target_assist']['defaults'],{'controller.hard_lock':'false'})
+        self.assertEqual(self.play('--title=armored-core','--mods-menu'), (20, None))
+        self.assertEqual({f.name for f in self.profile.iterdir()}, {'saves','mods','runtime','replacements'})
+        self.assertEqual({f.name for f in (self.profile/'mods').iterdir()}, {'installed'})
+        for pack in adapter.MEDIA:
+            for kind in ('textures','fmv','music'):
+                self.assertTrue((self.profile/'replacements'/pack/kind).is_dir())
+
+    def test_editor_is_optional_and_cancel_does_not_play(self):
+        title = 'armored-core'
+        config = self.data / 'games' / title / 'game.toml'
+        config.parent.mkdir(parents=True)
+        config.write_bytes((ROOT/'games'/title/'game.toml').read_bytes())
+        meta = tomllib.loads(config.read_text())
+        cue = self.data / meta['game']['disc']
+        cue.parent.mkdir()
+        cue.touch()
+        cue.with_suffix('.bin').touch()
+        (self.data / ('AC1'+adapter.EXT)).touch()
+        config.with_name('prepared.json').write_text(self.version)
+        (self.data/'games/prepared.json').write_text(json.dumps({title:self.version}))
+        argv = ['adapter', '--title='+title, '--mods-menu']
+        with patch.object(sys, 'argv', argv), patch.object(adapter.subprocess, 'call', return_value=2) as child:
+            self.assertEqual(adapter.main(), 0)
+            child.assert_called_once_with([self.root.parent/('ArmoredCoreLauncher'+adapter.EXT),
+                                           '--edit-local-mods',title],cwd=self.data)
+        for revision, sha in enumerate(meta['prepare_disc']['known_sha1']):
+            cue.with_suffix('.disc-receipt.json').write_text(json.dumps({'source_data_track':{'sha1':sha}}))
+            extra = ['--music=on','--movies=on','--undub=on','--mod-pgxp=on','--mod-ram=on',
+                     '--mod-resolution=12x','--cheat=ap','--cheat=time','--cheat=ap']
+            with patch.object(sys, 'argv', argv + extra), patch.object(
+                    adapter.subprocess, 'call', side_effect=[0,0]) as child:
+                self.assertEqual(adapter.main(),0)
+                self.assertEqual(child.call_count,2)
+                self.assertIn('--no-launcher',child.call_args.args[0])
+                pack = self.profile/'replacements'/('armored-core-1.1' if revision else 'armored-core-1.0')
+                self.assertEqual(os.environ['AC1_VIDEO_DIR'],str(pack/'fmv'))
+                self.assertEqual(os.environ['AC1_MUSIC_DIR'],str(pack/'music'))
+                self.assertEqual(os.environ['AC1_UNDUB'],str(self.data/'undub'))
+                self.assertEqual(os.environ['AC1_RL_RESOLUTION'],'12x')
+                self.assertEqual(os.environ['AC1_RL_PGXP'],'on')
+                self.assertEqual(os.environ['AC1_CHEATS'],'SCUS-94182:66')
+            with patch.object(sys, 'argv', argv[:-1]), patch.object(
+                    adapter.subprocess, 'call', return_value=0) as child:
+                self.assertEqual(adapter.main(), 0)
+                child.assert_called_once()
+                for key in ('RESOLUTION', 'PGXP', 'RAM', 'MUSIC'):
+                    self.assertNotIn('AC1_RL_' + key, os.environ)
+
     def test_display_cap(self):
         [cap] = [row for row in PROFILE['settings'] if row['id'] == 'lock_30fps']
-        self.assertEqual((cap['group'],cap['in']), ('Display','args'))
+        self.assertEqual((cap['group'],cap['in']), ('Video','args'))
         self.assertEqual([c['args'] for c in cap['choices']],
                          [['--lock-30fps=on'], ['--lock-30fps=off']])
 
     def test_dynamic_frame_skip(self):
         key = 'video.dynamic_frame_skip'
         [switch] = [row for row in PROFILE['settings'] if row['id'] == 'dynamic_frame_skip']
-        self.assertEqual(switch['group'], 'Display')
+        self.assertEqual(switch['group'], 'Video')
         self.assertEqual(switch['defaults'], {key: 'false'})
         self.assertEqual([c['set'] for c in switch['choices']], [{key: 'false'}, {key: 'true'}])
 

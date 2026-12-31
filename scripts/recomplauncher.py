@@ -16,6 +16,11 @@ TITLES = {
     'master-of-arena': ('ArmoredCoreMasterOfArena', ('moa1', 'moa2')),
 }
 EXT = '.exe' if os.name == 'nt' else ''
+# Session flags use the existing launcher/cheats.hpp mask. Each game applies
+# its own allow-list and network / achievement checks in the runtime.
+CHEATS = {'credits': 1, 'ap': 2, 'energy': 4, 'ammo': 8, 'parts': 16,
+          'plus': 32, 'time': 64, 'weak': 128}
+MEDIA = ('armored-core-1.0', 'armored-core-1.1', 'project-phantasma', 'master-of-arena')
 
 
 class WrongDisc(ValueError):
@@ -162,6 +167,8 @@ def prepare(data, title, sources, version, cache_mode=None):
         run(cli.parent / 'tools/prepare_disc.py', *common, '--cue-name', cues[1].name,
             '--bin-name', cues[1].with_suffix('.bin').name, '--boot-exe', 'SLUS_010.81', sources[1])
     progress(.26, 'Generating ' + game['name'])
+    # Keep the adapter offline even if part of the archive was lost.
+    common.append('--no-toolchain-download')
     run(cli, 'generate', *common, '--disc', sources[0], '--force-prepare')
     progress(.42, 'Building ' + game['name'])
     build = data / 'cache/build'
@@ -172,13 +179,30 @@ def prepare(data, title, sources, version, cache_mode=None):
     progress(.96, 'Installing local build')
     for src in [build / binary.name, build / (base + '.execution.json'), *build.glob('*.dll')]:
         shutil.copy2(src, data / src.name)
-    shutil.copytree(build / 'mods/bundled', data / 'mods/bundled', dirs_exist_ok=True)
+    shutil.copytree(build / 'features/bundled', data / 'features/bundled', dirs_exist_ok=True)
     if not all(c.is_file() for c in cues):
         raise ValueError('Missing prepared disc')
     tmp = marker.with_suffix('.tmp')
     tmp.write_text(version)
     tmp.replace(marker)
     return True
+
+
+def replacement_folder(profile, title, meta, cue):
+    pack = title
+    if title == 'armored-core':
+        # The prepared AC1 executable uses the same serial for both revisions.
+        # The receipt still identifies the player's original data track.
+        pack = 'armored-core-1.0'
+        try:
+            sha = json.loads(cue.with_suffix('.disc-receipt.json').read_text())['source_data_track']['sha1']
+            prep = meta['prepare_disc']
+            boot = prep['known_boot_exes'][prep['known_sha1'].index(sha)]
+            if boot == 'SLUS_013.23':
+                pack = 'armored-core-1.1'
+        except (OSError, KeyError, ValueError, IndexError, TypeError):
+            pass
+    return profile / 'replacements' / pack
 
 
 def main():
@@ -189,8 +213,7 @@ def main():
             if stream is not None:
                 stream.reconfigure(encoding='utf-8')
         pack = INSTALL / 'toolchain'
-        if (pack / 'bin/cmake.exe').is_file():
-            os.environ['RETCOMM_TOOLCHAIN_DIR'] = str(pack)
+        os.environ['RETCOMM_TOOLCHAIN_DIR'] = str(pack)
     parser = argparse.ArgumentParser()
     parser.add_argument('--prepare', action='store_true')
     parser.add_argument('--mission-cache', choices=('combat','quick','load','full'),
@@ -199,8 +222,19 @@ def main():
     parser.add_argument('--disc', type=int, choices=(1, 2))
     parser.add_argument('--save-loading', choices=('on', 'off'))
     parser.add_argument('--lock-30fps', choices=('on', 'off'))
+    parser.add_argument('--mods-menu', action='store_true', help='Edit installed local add-ons before Play.')
+    parser.add_argument('--cheat', action='append', choices=CHEATS, default=[])
+    for name in ('undub', 'movies', 'music'):
+        parser.add_argument('--' + name, choices=('on', 'off'))
     mod_options = {
-        'resolution': ('off', '2x', '3x', '4x', '6x', '8x'),
+        'resolution': ('off', *(str(i) + 'x' for i in range(2, 13))),
+        'pgxp': ('off', 'on'),
+        'ram': ('off', 'on'),
+        'cdspeed': ('off', '2', '4', '8', '16', '32'),
+        'filter': ('off', 'sharp', 'smooth'),
+        'post': ('off', 'fxaa', 'fxaa_hq'),
+        'textures': ('off', 'on'),
+        'bezel': ('off', 'raven', 'eclipse', 'crown'),
         'crt': ('off', 'crt', 'composite', 'trinitron'),
         'audio': ('off', 'on'),
         'loading': ('off', 'on'),
@@ -212,18 +246,20 @@ def main():
         for key in keys:
             parser.add_argument('--' + key, type=Path)
     args = parser.parse_args()
+    if args.prepare and os.name == 'nt' and not (INSTALL / 'toolchain/bin/cmake.exe').is_file():
+        parser.error('Bundled build tools are missing. Extract the complete package again.')
     if args.mission_cache:
         if not args.prepare:parser.error('--mission-cache requires --prepare')
         os.environ['AC1_MISSION_CACHE']=args.mission_cache
-    data = Path(os.environ['RECOMPLAUNCHER_DATA']).resolve()
-    if INSTALL.is_relative_to(data):
+    profile = Path(os.environ['RECOMPLAUNCHER_DATA']).resolve()
+    data = profile / 'runtime'
+    if INSTALL.is_relative_to(profile) or data.resolve() == INSTALL:
         raise ValueError('Use a dedicated RecompLauncher data folder')
-    for folder in ('cache', 'saves', 'logs', 'mods/packages'):
-        (data / folder).mkdir(parents=True, exist_ok=True)
-    for game in ('armored-core-1.0', 'armored-core-1.1', 'project-phantasma', 'master-of-arena'):
-        for branch in ('dump', 'replacement'):
-            for kind in ('fmv', 'textures', 'music'):
-                (data/'mods'/game/branch/kind).mkdir(parents=True, exist_ok=True)
+    for folder in ('runtime/cache', 'runtime/logs', 'runtime/undub', 'saves', 'mods/installed'):
+        (profile / folder).mkdir(parents=True, exist_ok=True)
+    for pack in MEDIA:
+        for kind in ('fmv', 'textures', 'music'):
+            (profile / 'replacements' / pack / kind).mkdir(parents=True, exist_ok=True)
     os.environ.update(RETCOMM_TOOLCHAIN_CACHE=str(data / 'toolchain'),
                       XDG_CACHE_HOME=str(data / 'cache'), PYTHONDONTWRITEBYTECODE='1',
                       PYTHONUTF8='1', PYTHONNOUSERSITE='1')
@@ -273,7 +309,8 @@ def main():
             or not exe.is_file() or not marker.is_file() or marker.read_text() != version):
         print('Run Easy Setup for this game first.', file=sys.stderr)
         return 20
-    game = tomllib.loads(config.read_text(encoding='utf-8'))['game']
+    meta = tomllib.loads(config.read_text(encoding='utf-8'))
+    game = meta['game']
     roster = game.get('discs') or [game['disc']]
     slot = 1
     if len(roster) > 1 and (data / 'settings.toml').is_file():
@@ -285,16 +322,40 @@ def main():
         os.environ['AC1_LOCK_30FPS'] = '1' if args.lock_30fps == 'on' else '0'
     if args.title == 'armored-core' and args.save_loading:
         os.environ['AC1_FAST_SAVE_LOAD'] = '1' if args.save_loading == 'on' else '0'
+    # "Use game settings" must not inherit an override from a parent session.
     for name in mod_options:
+        key = 'AC1_RL_' + name.upper()
         choice = getattr(args, 'mod_' + name)
         if choice:
-            os.environ['AC1_RL_' + name.upper()] = choice
+            os.environ[key] = choice
+        else:
+            os.environ.pop(key, None)
+    os.environ.pop('AC1_RL_MUSIC', None)
     cue = data / roster[1 if slot == 2 and len(roster) > 1 else 0]
     if not cue.is_file() or not cue.with_suffix('.bin').is_file():
         print('Prepared disc missing. Run Easy Setup again.', file=sys.stderr)
         return 20
+    if args.mods_menu:
+        editor = INSTALL.parent / ('ArmoredCoreLauncher' + EXT)
+        result = subprocess.call([editor, '--edit-local-mods', args.title], cwd=data)
+        if result:
+            return 0 if result == 2 else result
+    pack = replacement_folder(profile, args.title, meta, cue)
+    if args.movies:
+        os.environ['AC1_VIDEO_DIR'] = str(pack / 'fmv') if args.movies == 'on' else ''
+        os.environ['AC1_VIDEO_ROOT'] = str(pack / 'fmv')
+    if args.undub:
+        os.environ['AC1_UNDUB'] = str(data / 'undub') if args.undub == 'on' else ''
+    if args.music:
+        index = list(TITLES).index(args.title)
+        os.environ['AC1_MUSIC_DIR'] = str(pack / 'music')
+        os.environ['AC1_MUSIC'] = f"{index}|{data / 'launcher.ini'}" if args.music == 'on' else ''
+        os.environ['AC1_RL_MUSIC'] = args.music
+    if args.cheat:
+        mask = sum(CHEATS[name] for name in set(args.cheat))
+        os.environ['AC1_CHEATS'] = f"{game['id']}:{mask}"
     return subprocess.call([exe, '--no-launcher', '--game', config, '--disc', cue,
-                            '--memcard-dir', data / 'saves'], cwd=data)
+                            '--memcard-dir', profile / 'saves'], cwd=data)
 
 
 if __name__ == '__main__':

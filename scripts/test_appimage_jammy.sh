@@ -28,7 +28,10 @@ if [[ $FORMAT == tar ]]; then
         LD_LIBRARY_PATH="$PWD/$sdk/lib" "$tool" --version >/dev/null
     done
     entry=./ArmoredCoreLauncher
-    programs=("$entry" runtime/{AC1,ArmoredCoreProjectPhantasma,ArmoredCoreMasterOfArena})
+    programs=("$entry" ./AC1 ./ArmoredCoreProjectPhantasma ./ArmoredCoreMasterOfArena)
+    for folder in runtime/features/bundled mods saves replacements; do test -d "$folder"; done
+    test ! -e runtime/mods
+    test -z "$(find mods -type f -print -quit)"
 else
     update=$(/image --appimage-updateinformation)
     test "$update" = 'gh-releases-zsync|NeonLightning|AC1Recomp-Unity|latest|AC1Recomp-*-x86_64.AppImage.zsync'

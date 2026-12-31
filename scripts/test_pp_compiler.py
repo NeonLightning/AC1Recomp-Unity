@@ -14,6 +14,36 @@ import precompile_cache as cache
 pp = cache.pp_planner()
 
 
+class CombatPlayerIdentities(unittest.TestCase):
+    def test_model_players_require_their_own_reviewed_manifest_and_compiler(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "player.execution.json"
+            for serial, prefix in ((cache.PP_SERIAL, "9e7fbbca"), (cache.MOA_SERIAL, "a887647a")):
+                with self.subTest(serial=serial):
+                    planner = cache.compiler_planner(serial)
+                    self.assertTrue(planner.MODEL_EXECUTION.startswith(prefix))
+                    folder = root / serial / "gcc/linux-x64" / planner.CACHE_TAG
+                    sample = dict(schema=1, profile="ENHANCED", identity=planner.MODEL_EXECUTION)
+                    path.write_text(json.dumps(sample, indent=2))
+                    # An identity copied into an incomplete manifest is insufficient.
+                    with self.assertRaises(ValueError):
+                        planner.verify_player(path, folder, 2, True)
+                    digest = sha256(json.dumps(sample, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                    other = "OPENING_MANIFEST" if serial == cache.PP_SERIAL else "MANIFEST"
+                    with patch.object(planner, other, digest), self.assertRaises(ValueError):
+                        planner.verify_player(path, folder, 2, True)
+                    with patch.object(planner, "MODEL_MANIFEST", digest):
+                        planner.verify_player(path, folder, 2, True)
+                        for target, flavor, cps in ((folder, 0, True), (folder, 2, False),
+                                                    (folder.with_name("other"), 2, True)):
+                            with self.assertRaises(ValueError):
+                                planner.verify_player(path, target, flavor, cps)
+                        path.write_text(json.dumps(dict(sample, implementations=[])))
+                        with self.assertRaises(ValueError):
+                            planner.verify_player(path, folder, 2, True)
+
+
 class PPPlan(unittest.TestCase):
     def test_bounded_numeric_inputs_and_schedules(self):
         p = pp.read_plan()

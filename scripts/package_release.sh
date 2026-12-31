@@ -43,9 +43,9 @@ for exe in "${EXES[@]}"; do
     if [[ "$exe" != ArmoredCoreLauncher ]]; then cp "$RUNTIME_DIR/$exe.execution.json" "$STAGE/"; fi
 done
 cp "$RUNTIME_DIR/psx_game_version.txt" "$STAGE/"
-mkdir -p "$STAGE"/{assets,mods,bios}
+mkdir -p "$STAGE"/{assets,features,bios}
 cp psxrecomp/bios/{openbios.bin,OpenBIOS.LICENSE} "$STAGE/bios/"
-cp -a "$RUNTIME_DIR/mods/bundled" "$STAGE/mods/"
+cp -a "$RUNTIME_DIR/features/bundled" "$STAGE/features/"
 cp -a "$RUNTIME_DIR/assets/fonts" "$STAGE/assets/"
 mkdir -p "$STAGE/assets/img"
 cp "$RUNTIME_DIR"/assets/img/{pad_analog,pad_digital,memcard,verdict_ok,verdict_bad,verdict_warn,verdict_none}.tga "$STAGE/assets/img/"
@@ -87,14 +87,16 @@ Armored Core Recomp ${VERSION} (${TAG})
    starts the local game in runtime/build-release/. Keep the disc available.
 
 Original movies on Vulkan and OpenGL
-Enable Mods > Image Filtering and set Smoothing to Smooth. Choose Nearest,
+In Video > Filters & CRT, enable Image Filtering and set Smoothing to Smooth. Choose Nearest,
 Bilinear, Sharp bilinear or Bicubic under FMV filtering. During play use
 Esc > Movies > FMV filtering to change the filter for this session.
 Smoothing set to Sharp forces nearest-neighbor scaling.
 
 OpenBIOS is included. Game code is generated locally. Keep runtime/ beside
-the launcher. Back up runtime/saves/ and runtime/link/ before updating.
-Extract updates separately. See runtime/README.md for more details.
+all four programs. Back up saves/, mods/, replacements/ and your imported
+runtime/undub/ patches before updating. Extract updates separately.
+Use runtime/features/ for built-in settings and mods/installed/ for local
+add-ons. See runtime/README.md for more details.
 
 Link VS (experimental) supports Armored Core US 1.0 and 1.1. On both PCs,
 start the game with OpenGL or Vulkan. Choose VS Mode (Link), then VS Start.
@@ -104,8 +106,8 @@ Use the same TCP port (default 9418). The match starts when connected.
 Choose Cancel at the role prompt or while waiting to return to the VS menu.
 
 For two players on one PC, use the launcher method with 127.0.0.1 and
-keep both launchers open. Only the launcher looks up your public IPv4
-address through api.ipify.org when hosting.
+keep both launchers open. For internet play the optional Look up WAN IP
+button asks api.ipify.org for your public IPv4 address. LAN play works offline.
 Link VS uses the main memory cards. Close single-player first. A second
 local session using the same folder saves to a copy in its card-copies folder.
 
@@ -113,7 +115,7 @@ EOF
 
 if [[ -n "$EXT" ]]; then
   cat >> "$STAGE/README.txt" <<'UNITY'
-Windows Unity preview
+Windows Unity player
 Use a writable folder. Unity presents the local game through UnityPlayer.dll.
 Vulkan is preferred. Direct3D 11 is available for presentation as a fallback.
 Set AC1_NATIVE=1 for the native window. Link VS uses the native window.
@@ -124,7 +126,7 @@ fi
 
 if [[ "$TAG" == linux-x64 ]]; then
   cat >> "$STAGE/README.txt" <<'UNITY'
-Linux Unity preview
+Linux Unity player
 Play uses the locally built game with UnityPlayer.so. Use a Vulkan-capable GPU
 and a working graphics driver. Unity owns the visible window.
 Use AC1_NATIVE=1 to use the original native window. Link VS stays native.
@@ -163,7 +165,9 @@ if [[ -n "$EXT" ]]; then
 else
   python3 -B scripts/stage_appimage_tools.py "$STAGE/toolchain" "$RUNTIME_DIR"
 fi
-mv "$STAGE/$LAUNCH" "$STAGE/README.txt" "$STAGE/recomplauncher.json" "$PACKAGE/"
+layout=()
+if [[ -n "$EXT" ]]; then layout+=(--windows); fi
+python3 -B scripts/setup_release.py layout "$PACKAGE" "${layout[@]}"
 if [[ -n "${EXT}" ]]; then
   ARCHIVE="${NAME}.zip"
   rm -f "$DIST/$ARCHIVE.tmp.zip"

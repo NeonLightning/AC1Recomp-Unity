@@ -16,10 +16,7 @@ import sys
 OWNER = 'AC1Recomp standalone preview v1\n'
 MARKER = '.ac1-preview-id'
 GAMES = ('armored-core', 'project-phantasma', 'master-of-arena')
-PACKS = ('armored-core-1.0', 'armored-core-1.1', 'project-phantasma', 'master-of-arena')
-PERSONAL = ('saves', 'mods/undub') + tuple(
-    f'mods/{pack}/{area}' for pack in PACKS for area in ('replacement', 'dump')
-)
+PERSONAL = ('saves', 'runtime/undub', 'mods', 'replacements')
 DISC_MEDIA = {'.cue', '.bin', '.chd', '.iso', '.img', '.ccd', '.sub', '.wav', '.flac'}
 IDENTITY = re.compile(r'[A-Za-z0-9._+-]+-[0-9a-f]{16}-[0-9a-f]{16}')
 
@@ -91,9 +88,9 @@ def protect(tree, data, *, create):
 def carry_media(current, fresh):
     # The disc folder mixes user files with locally extracted boot code.
     # Carry only disc inputs, keeping paths used by multi-track cue sheets.
-    directory(current / 'games')
+    directory(current / 'runtime/games')
     for title in GAMES:
-        old = current / 'games' / title
+        old = current / 'runtime/games' / title
         directory(old)
         old /= 'disc'
         if not os.path.lexists(old):
@@ -103,7 +100,7 @@ def carry_media(current, fresh):
             here = Path(parent)
             for name in dirs:
                 directory(here / name)
-            target = fresh / 'games' / title / 'disc' / here.relative_to(old)
+            target = fresh / 'runtime/games' / title / 'disc' / here.relative_to(old)
             for name in files:
                 src = here / name
                 if src.suffix.lower() not in DISC_MEDIA:
@@ -173,8 +170,8 @@ def install(slot, payload, data, version):
         identity(live)
         check_mounts(live)
         protect(live, data, create=False)
-    require((payload / 'CMakeLists.txt').is_file() and
-            (payload / 'setup-files.json').is_file() and
+    require((payload / 'runtime/CMakeLists.txt').is_file() and
+            (payload / 'runtime/setup-files.json').is_file() and
             os.access(payload / 'ArmoredCoreLauncher', os.X_OK),
             'Preview setup payload is incomplete')
     require(not os.path.lexists(payload / MARKER), 'Preview payload contains private state')
@@ -183,12 +180,12 @@ def install(slot, payload, data, version):
     try:
         shutil.copytree(payload, stage, symlinks=True, dirs_exist_ok=True)
         stage.chmod(0o700)
-        directory(stage / 'games')
+        directory(stage / 'runtime/games')
         protect(stage, data, create=True)
         for title in GAMES:
-            directory(stage / 'games' / title)
-            directory(stage / 'games' / title / 'disc', create=True)
-        directory(stage / 'cache', create=True)
+            directory(stage / 'runtime/games' / title)
+            directory(stage / 'runtime/games' / title / 'disc', create=True)
+        directory(stage / 'runtime/cache', create=True)
         if os.path.lexists(live):
             carry_media(live, stage)
             live.rename(previous)
@@ -225,7 +222,7 @@ def acquire(root, payload, version):
         source = slot / 'source'
         data = root / 'preview-data'
         if (not os.path.lexists(source) or identity(source) != version or
-                not (source / 'CMakeLists.txt').is_file() or
+                not (source / 'runtime/CMakeLists.txt').is_file() or
                 not (source / 'ArmoredCoreLauncher').is_file() or
                 any(os.path.lexists(slot / k) for k in ('incoming', 'retired'))):
             require(exclusive, 'Close the running preview before switching builds')
@@ -245,9 +242,9 @@ def main(argv):
     config, payload, version, libs, *args = argv
     source, lock = acquire(Path(config), Path(payload), version)
     try:
-        os.chdir(source)
+        os.chdir(source / 'runtime')
         for name in ('AC1_PROJECT_ROOT', 'ACPP_PROJECT_ROOT', 'ACMOA_PROJECT_ROOT'):
-            os.environ[name] = str(source)
+            os.environ[name] = str(source / 'runtime')
         os.environ.pop('APPIMAGE', None)
         os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(
             entry for entry in (libs, os.environ.get('LD_LIBRARY_PATH')) if entry)

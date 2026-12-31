@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import sys
 from compact_release import compact_runtime
-from setup_release import MISSION_INPUTS
+from setup_release import MISSION_INPUTS, MOD_INPUTS
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
@@ -64,13 +64,33 @@ else:
 
 compact_runtime(dest, windows)
 
+# The writable project must fail locally if incomplete, even if a user has
+# network access. Keep development builds free to populate their own cache.
+project = dest / 'CMakeLists.txt'
+cmake = project.read_text()
+marker = 'cmake_minimum_required(VERSION 3.20)\n'
+if not cmake.startswith(marker) or 'set(AC1_OFFLINE_SDK ON)' in cmake:
+    raise ValueError('Unexpected setup project for offline staging')
+project.write_text(marker +
+                   'set(AC1_OFFLINE_SDK ON)\n'
+                   'set(PSX_DEPS_OFFLINE ON CACHE BOOL "Use packaged archives only" FORCE)\n'
+                   + cmake[len(marker):])
+
+# A Windows setup host can also rebuild through the embedded Python CLI.
+# Its repair path must use the offline SDK without changing a global PATH.
+resolver = dest / 'psxrecomp/tools/toolchain_pack.py'
+policy = resolver.read_text()
+if policy.count('BUNDLED_TOOLCHAIN_ONLY = False') != 1:
+    raise ValueError('Unexpected toolchain policy in setup project')
+resolver.write_text(policy.replace('BUNDLED_TOOLCHAIN_ONLY = False', 'BUNDLED_TOOLCHAIN_ONLY = True'))
+
 # Never recursively copy an install (it can contain recompdata itself).
 index = {}
 for path in sorted(dest.rglob('*')):
     rel = path.relative_to(dest)
     if rel.as_posix() not in MISSION_INPUTS and rel.parts[0] not in {
                              'psxrecomp', 'recomp-ui', 'launcher', 'assets', 'games',
-                             'mods', 'bios', 'CMakeLists.txt', 'VERSION', 'framework_pins.txt',
+                             'features', 'bios', 'CMakeLists.txt', 'VERSION', 'framework_pins.txt',
                              'tools', 'overlay_toolchain', 'unity-player'}:
         continue
     if path.is_file():
@@ -78,4 +98,10 @@ for path in sorted(dest.rglob('*')):
 for name in MISSION_INPUTS:
     if name not in index:
         raise ValueError('Missing indexed mission input ' + name)
+for name in MOD_INPUTS:
+    if name not in index:
+        raise ValueError('Missing indexed mod loader input ' + name)
+for name in ('psxrecomp/runtime/src/gpu.c', 'psxrecomp/runtime/src/opening/gpu.c'):
+    if b'ac_model_face(' not in (dest / name).read_bytes():
+        raise ValueError('Missing player model hook in ' + name)
 (dest / 'setup-files.json').write_text(json.dumps(index, indent=2), encoding='utf-8')

@@ -305,7 +305,7 @@ static void set_palette(bool light) {
     kAmberDim   = rgb(light ? 0x733500 : 0xBF7300);
     kCyan       = rgb(light ? 0x00647B : 0x00D1F2);
     kText       = rgb(light ? 0x172938 : 0xE0E7ED);
-    kMuted      = rgb(light ? 0x485D6D : 0x707D8A);
+    kMuted      = rgb(light ? 0x485D6D : 0x9AAABB);
     kGood       = rgb(light ? 0x006944 : 0x00EB94);
     kBad        = rgb(light ? 0xAF2415 : 0xFF3814);
 }
@@ -400,9 +400,7 @@ static fs::path config_dir(int g) { return g_exe_dir / kGames[g].config_rel; }
 static fs::path settings_path(int g) { return config_dir(g) / "settings.toml"; }
 static fs::path hub_ini() { return g_exe_dir / "launcher.ini"; }
 static fs::path mod_state_path() {
-    const auto staged = g_exe_dir / "build-release" / "mods" / "state.toml";
-    if (fs::exists(staged) || fs::exists(g_exe_dir / "setup-files.json")) return staged;
-    return g_exe_dir / "mods" / "state.toml";
+    return g_exe_dir / "features" / "state.toml";
 }
 
 static fs::path find_root() {
@@ -769,8 +767,7 @@ static void write_hotkeys() {
 
 static void load_mod_features() {
     auto root = mod_state_path().parent_path() / "bundled";
-    if (!fs::exists(root)) root = g_exe_dir / "mods/bundled";
-    if (!fs::exists(root)) root = g_root / "psxrecomp/mods/builtin/packages";
+    if (!fs::exists(root)) root = g_root / "psxrecomp/runtime/features/builtin/packages";
     g_mod_features = ModSettings::load(root, mod_state_path());
     if (g_mod_preferences_migrated) return;
 
@@ -816,8 +813,8 @@ static bool save_mod_features() {
         if (!g_mod_features.empty()) g_mod_preferences_migrated = true;
         return true;
     }
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Mods",
-        "Could not save mods/state.toml. Check the file and folder permissions.", nullptr);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Settings",
+        "Could not save features/state.toml. Check the file and folder permissions.", nullptr);
     return false;
 }
 
@@ -915,7 +912,7 @@ static void apply_to_game(int g) {
     d.set("controller", "p1_deadzone", std::to_string(dz));
     d.set("controller", "p2_deadzone", std::to_string(dz));
     d.set("bios", "path", quote(c.bios));
-    d.set("memcard", "dir", quote(c.memcard_dir[0] ? std::string(c.memcard_dir) : (g_root / "saves").string()));
+    d.set("memcard", "dir", quote(c.memcard_dir[0] ? std::string(c.memcard_dir) : (AcPacks::user_dir(g_root) / "saves").string()));
     d.set("memcard", "enable1", tf(c.card1));
     d.set("memcard", "enable2", tf(c.card2));
 
@@ -1000,22 +997,22 @@ static void tooltip(const char* text) {
 }
 
 static GLuint load_texture(const fs::path&, int*, int*);
-#include "music.inc"
-#include "mod_panel.inc"
 
 static bool g_tip_label_hot = false;
 
 // Label on the left in muted text, control right-anchored (width ctrl_w), as in the game launchers.
 static void row_label(const char* s, float ctrl_w = -1.0f) {
-    if (ctrl_w < 0) ctrl_w = 150.0f * g_ui;
-    ImGui::AlignTextToFramePadding();
+    const float width = ImGui::GetContentRegionAvail().x;
+    if (ctrl_w < 0) ctrl_w = 190.0f * g_ui;
+    ctrl_w = std::min(width, ctrl_w);
+    const bool fits = ImGui::CalcTextSize(s).x + ImGui::GetStyle().ItemSpacing.x + ctrl_w <= width;
+    const float x = ImGui::GetCursorPosX();
+    if (fits) ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextUnformatted(s);
+    ImGui::TextWrapped("%s", s);
     ImGui::PopStyleColor();
-    g_tip_label_hot = ImGui::IsItemHovered();
-    ImGui::SameLine(0, 0);
-    const float shift = std::max(ImGui::GetContentRegionAvail().x - ctrl_w, 16.0f * g_ui);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + shift);
+    g_tip_label_hot = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    if (fits) ImGui::SameLine(x + width - ctrl_w);
     ImGui::SetNextItemWidth(ctrl_w);
 }
 
@@ -1121,15 +1118,27 @@ static bool panel_begin(const char* id, float w) {
     return open;
 }
 
-template<class Left>
-static void two_panels(Left left, void (*right)()) {
-    const float w = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+#include "music.inc"
+#include "mod_panel.inc"
+
+template<class Left, class Right>
+static void two_panels(Left left, Right right) {
+    const float available = ImGui::GetContentRegionAvail().x;
+    const bool stacked = available < 660 * g_ui;
+    const float w = stacked ? available : (available - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     panel_begin("left", w);
     left();
-    ImGui::EndChild();
-    ImGui::SameLine();
-    panel_begin("right", w);
-    right();
+    if (stacked) {
+        ImGui::Spacing();
+        ImGui::PushID("right");
+        right();
+        ImGui::PopID();
+    } else {
+        ImGui::EndChild();
+        ImGui::SameLine();
+        panel_begin("right", w);
+        right();
+    }
     ImGui::EndChild();
 }
 
@@ -1145,21 +1154,9 @@ static void panel_display(int selected) {
         wins[i] = win[i];
     }
     combo_row("Window size", &c.window, wins, 5, "Size of the game window when it is not fullscreen.");
-    static const char* const kRend[] = {"Software", "OpenGL", "Vulkan (Recommended)"};
+    static const char* const kRend[] = {"Software", "OpenGL", "Vulkan"};
     combo_row("Renderer", &c.renderer, kRend, 3,
               "Vulkan is recommended. OpenGL and Software are also available.");
-    if (auto* feature = find_feature("internal-resolution")) {
-        mod_controls(*feature, true);
-    } else {
-        combo_row("Internal resolution", &c.res, kResNames, 16,
-                  "Resolution the 3D scene is drawn at. Higher is sharper but needs a faster GPU.");
-        note("All renderers support up to 12x, subject to memory and hardware limits.");
-        check_row("Dynamic resolution", &c.dynres,
-                  "Lowers the render resolution automatically when the game would otherwise run slowly.");
-        if (c.dynres)
-            combo_row("Minimum resolution", &c.dynres_min, kResNames, 16,
-                      "The lowest resolution dynamic resolution is allowed to drop to.");
-    }
     static const char* const kFull[] = {"Off", "Borderless", "Exclusive"};
     combo_row("Fullscreen", &c.fullscreen, kFull, 3,
               "Off: windowed. Borderless: a fullscreen window at desktop resolution. Exclusive: changes the display mode.");
@@ -1171,22 +1168,13 @@ static void panel_display(int selected) {
         combo_row("Camera distance", &c.camera_step, distances, 5,
                   "Single-player chase camera. Try a different distance in Esc > Display during a mission.");
     }
-    if (auto* feature = find_feature("image-filtering")) {
-        mod_controls(*feature, true);
-        if (c.renderer != 1 && feature->enabled)
-            note("xBR filtering requires OpenGL. This renderer uses bilinear instead.");
-    } else note("Image Filtering requires the bundled mod.");
-    ImGui::BeginDisabled(c.renderer == 0);
-    check_row("Mipmap emulation", &c.mipmap,
-              "OpenGL and Vulkan average distant texture details to reduce shimmering. Higher filtering levels cost more GPU time.");
-    slider_row("Anisotropic filtering", &c.anisotropy, 1, 16, "%dx",
-               "Sharpens textures at shallow angles. Enable mipmap emulation for original textures. HD packs use the GPU limit. 1x disables it.");
-    ImGui::EndDisabled();
-    // Smoothing and FMV filtering are available in Image Filtering above.
-    ImGui::BeginDisabled(c.renderer == 0);
-    check_row("Custom movies", &c.movies,
-              "OpenGL and Vulkan play local MP4 or WebM videos in mods/<game>/replacement/fmv with FFmpeg. Original sound, timing and skips stay active. Disable Skip FMVs.");
-    ImGui::EndDisabled();
+    stepper_row("Field of view", &c.fov, 50, 200, 5,
+                "Widens or narrows the 3D projection. 100% matches the original game.");
+}
+
+static void panel_pacing() {
+    CommonSettings& c = g_common;
+    heading("FPS", "FRAME PACING");
     static const char* const kVs[] = {"Off", "On", "Adaptive"};
     combo_row("VSync", &c.vsync, kVs, 3,
               "Syncs frames to your display to prevent tearing. Adaptive only syncs when running at full speed.");
@@ -1199,30 +1187,6 @@ static void panel_display(int selected) {
     check_row("Dynamic frame skipping", &c.dynamic_frame_skip,
               "Experimental. During offline combat, Vulkan can reuse an unchanged frame. Threaded OpenGL can skip a late frame when a newer one is queued. Game speed and audio stay unchanged. Turn off if motion looks uneven.");
     ImGui::EndDisabled();
-}
-
-static void panel_graphics() {
-    CommonSettings& c = g_common;
-    heading("GFX", "GRAPHICS");
-    if (auto* feature = find_feature("pgxp")) {
-        mod_controls(*feature, true);
-    } else {
-        check_row("Geometry precision", &c.geometry,
-                  "Removes the wobbling polygon vertices of the original hardware (PGXP) for steadier 3D models.");
-        check_row("Perspective textures", &c.persp, "Corrects the warped, swimming textures of the original hardware.");
-    }
-    if (auto* feature = find_feature("crt-filter")) {
-        mod_controls(*feature, true);
-    } else {
-        static const char* const kScr[] = {"Raw", "CRT", "Composite", "Trinitron"};
-        combo_row("Screen model", &c.screen, kScr, 4,
-                  "Display shader preset. Raw applies nothing; the others imitate those kinds of screen.");
-        check_row("Scanlines", &c.scanlines, "Draws CRT-style scanlines over the picture.");
-        if (c.scanlines)
-            stepper_row("Scanline strength", &c.scan_strength, 0, 100, 5, "How dark the scanlines are.");
-    }
-    stepper_row("Field of view", &c.fov, 50, 200, 5,
-                "Widens or narrows the 3D projection. 100% matches the original game.");
     ImGui::Spacing();
     heading("PIPE", "PIPELINE");
     check_row("Low latency input", &c.lowlat, "Reads the controller as late as possible to reduce input lag.");
@@ -1232,13 +1196,73 @@ static void panel_graphics() {
     check_row("Render thread", &c.render_thread, "Runs OpenGL on a separate CPU thread starting next launch.");
     ImGui::BeginDisabled(!c.render_thread);
     check_row("Present thread", &c.present_thread, "Presents frames on a separate thread. Applies next launch.");
-    ImGui::BeginDisabled();
-    int unavailable_frame_generation = 0;
-    check_row("Frame generation", &unavailable_frame_generation,
-              "The legacy frame generation renderer has been retired. Frame interpolation is available in Display.");
     ImGui::EndDisabled();
     ImGui::EndDisabled();
+}
+
+static void panel_resolution() {
+    CommonSettings& c = g_common;
+    heading("RES", "RESOLUTION");
+    if (auto* feature = find_feature("internal-resolution")) {
+        feature_controls(*feature);
+    } else {
+        combo_row("Internal resolution", &c.res, kResNames, 16,
+                  "Resolution the 3D scene is drawn at. Higher is sharper but needs a faster GPU.");
+        note("All renderers support up to 12x, subject to memory and hardware limits.");
+        check_row("Dynamic resolution", &c.dynres,
+                  "Lowers the render resolution automatically when the game would otherwise run slowly.");
+        if (c.dynres)
+            combo_row("Minimum resolution", &c.dynres_min, kResNames, 16,
+                      "The lowest resolution dynamic resolution is allowed to drop to.");
+    }
+    note("The render scale changes the 3D image. Set the window size under Display.");
+}
+
+static void panel_filtering() {
+    CommonSettings& c = g_common;
+    heading("IMG", "FILTERING");
+    if (auto* feature = find_feature("image-filtering")) {
+        feature_controls(*feature);
+        if (c.renderer != 1 && feature->enabled)
+            note("xBR filtering requires OpenGL. This renderer uses bilinear instead.");
+    } else note("Image filtering settings are missing.");
+}
+
+static void panel_graphics() {
+    CommonSettings& c = g_common;
+    heading("GFX", "GEOMETRY");
+    if (auto* feature = find_feature("pgxp")) {
+        feature_controls(*feature);
+    } else {
+        check_row("Geometry precision", &c.geometry,
+                  "Removes the wobbling polygon vertices of the original hardware (PGXP) for steadier 3D models.");
+        check_row("Perspective textures", &c.persp, "Corrects the warped, swimming textures of the original hardware.");
+    }
+    ImGui::BeginDisabled(c.renderer == 0);
+    check_row("Mipmap emulation", &c.mipmap,
+              "OpenGL and Vulkan average distant texture details to reduce shimmering. Higher filtering levels cost more GPU time.");
+    slider_row("Anisotropic filtering", &c.anisotropy, 1, 16, "%dx",
+               "Sharpens textures at shallow angles. Enable mipmap emulation for original textures. HD packs use the GPU limit. 1x disables it.");
     ImGui::EndDisabled();
+}
+
+static void panel_effects() {
+    CommonSettings& c = g_common;
+    heading("FX", "EFFECTS");
+    feature_controls("post-processing");
+    if (c.renderer != 1) note("FXAA, bloom and custom shaders require OpenGL.");
+    ImGui::Spacing();
+    heading("CRT", "SCREEN");
+    if (auto* feature = find_feature("crt-filter")) {
+        feature_controls(*feature);
+    } else {
+        static const char* const kScr[] = {"Raw", "CRT", "Composite", "Trinitron"};
+        combo_row("Screen model", &c.screen, kScr, 4,
+                  "Display shader preset. Raw applies nothing; the others imitate those kinds of screen.");
+        check_row("Scanlines", &c.scanlines, "Draws CRT-style scanlines over the picture.");
+        if (c.scanlines)
+            stepper_row("Scanline strength", &c.scan_strength, 0, 100, 5, "How dark the scanlines are.");
+    }
 }
 
 static void panel_audio() {
@@ -1250,8 +1274,8 @@ static void panel_audio() {
               "Controls accelerated audio output. The game still advances its audio hardware.");
     stepper_row("Volume", &c.volume, 0, 100, 5, "Master volume.");
     if (auto* feature = find_feature("enhanced-audio"))
-        mod_controls(*feature, true);
-    else note("High-quality SPU requires the bundled Enhanced Audio mod.");
+        feature_controls(*feature);
+    else note("Enhanced audio settings are missing.");
 }
 
 static int g_invalidate_game = -1;
@@ -1264,6 +1288,7 @@ static void panel_system(int selected) {
     check_row("Fast boot", &c.fastboot, "Skips the PlayStation boot logo.");
     check_row("HLE BIOS", &c.bioshle, "Uses faster emulated BIOS routines instead of running the real BIOS code.");
     check_row("Skip FMVs", &c.skipfmv, "Automatically skips pre-rendered movies.");
+    feature_controls("8mb-ram");
     ImGui::Spacing();
     path_row("BIOS image (empty = bundled OpenBIOS)", c.bios, false, false, "OpenBIOS",
              "Pick a retail BIOS image. Leave it empty to use the bundled OpenBIOS.");
@@ -1277,19 +1302,32 @@ static void panel_system(int selected) {
         tooltip("Delete this title's generated C and overlay caches, then open its Generate & rebuild setup.");
 }
 
+static void panel_speed() {
+    heading("CD", "DISC SPEED");
+    feature_controls("cd-speed");
+    slider_row("Fast forward speed", &g_common.ff_speed, 2, 16, "%dx",
+               "Speed while the fast-forward hotkey is held.");
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Advanced")) {
+        feature_controls("fast-loading");
+        note("Legacy host pacing. Use CD Speed for regular play.");
+        feature_controls("debug-server");
+        note("The debug server allows local tools to change game memory. Leave it off for normal play.");
+    }
+}
+
 static void panel_saves() {
     CommonSettings& c = g_common;
     heading("SAV", "MEMORY CARDS");
     path_row("Memory card folder (shared by all games)", c.memcard_dir, false, true,
-             (g_root / "saves").string().c_str(), "Folder holding the memory card files. All games share it.");
+             (AcPacks::user_dir(g_root) / "saves").string().c_str(), "Folder holding the memory card files. All games share it.");
     check_row("Card 1", &c.card1, "Inserts memory card 1.");
     check_row("Card 2", &c.card2, "Inserts memory card 2.");
     ImGui::Spacing();
     heading("REW", "REWIND");
     if (auto* feature = find_feature("rewind"))
-        mod_controls(*feature, true);
-    else note("Rewind requires the bundled Rewind mod.");
-    slider_row("Fast forward speed", &c.ff_speed, 2, 16, "%dx", "Speed while the fast-forward hotkey is used.");
+        feature_controls(*feature);
+    else note("Rewind settings are missing.");
 }
 
 static std::string last_pressed;
@@ -1347,6 +1385,11 @@ static void panel_device() {
     }
     row_tip("Automatic uses the first pad for Host and the second for Client when two are connected.");
     ImGui::PopID();
+    check_row("Target Assist", &c.hard_lock,
+              "All games. Press R3 or your mapped mouse button to lock or release a target.");
+    ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+    ImGui::TextWrapped("Target Assist disables RetroAchievements for the entire session.");
+    ImGui::PopStyleColor();
     check_row("Dual analog buttons", &c.dual,
               "Maps the right stick to buttons so two-stick control works with a digital pad.");
     if (c.dual)
@@ -1725,7 +1768,7 @@ static void panel_game(int g) {
     }
 #endif
     if (g == 0) undub_disc_status();
-    if (g_undub[g]) note("For live Undub, select an original US disc and import Xdelta under Mods. Already patched images work with Undub off.");
+    if (g_undub[g]) note("For live Undub, select an original US disc and import Xdelta under System > General & Undub. Already patched images work with Undub off.");
     if (ImGui::Button(single_title ? "Advanced disc and memory card tools" :
                       "Open this game's own launcher") && undub_ready(g)) {
         g_launch = g;
@@ -1873,9 +1916,9 @@ static bool launch_game(int g, bool own_launcher) {
     const auto camera = std::to_string(g == 0 ? g_common.camera_step : 0);
     const bool analog = g_common.dual && g_common.native_analog;
     const bool hard_lock = g_common.hard_lock != 0;
-    const auto pack = game_mod_folder(g);
-    const auto videos = pack / "replacement/fmv";
-    const auto soundtrack = (pack / "replacement/music").u8string();
+    const auto pack = game_pack_folder(g);
+    const auto videos = pack / "fmv";
+    const auto soundtrack = (pack / "music").u8string();
     const bool movies = g_common.movies && g_common.renderer!=0 && !g_common.skipfmv;
     if (movies) {
         std::error_code ec;
@@ -1912,7 +1955,7 @@ static bool launch_game(int g, bool own_launcher) {
     if (setenv("AC1_UNDUB", undub.c_str(), 1) != 0) return false;
     if (setenv("AC1_CHEATS", choice.c_str(), 1) != 0) return false;
 #endif
-    const fs::path exe = g_exe_dir / (std::string(kGames[g].exe)
+    const fs::path exe = AcPacks::user_dir(g_exe_dir) / (std::string(kGames[g].exe)
 #ifdef _WIN32
                                       + ".exe"
 #endif
@@ -2056,6 +2099,58 @@ static void set_window_icon(SDL_Window* win) {
     stbi_image_free(px);
 }
 
+static void load_launcher_settings(int argc, char** argv, int selected) {
+    std::error_code ec;
+    for (const auto& dir : {AcPacks::user_dir(g_exe_dir) / "mods/installed",
+                            AcPacks::user_dir(g_exe_dir) / "saves", g_exe_dir / "undub"}) {
+        fs::create_directories(dir, ec);
+        if (ec) std::fprintf(stderr, "Could not create %s: %s\n", dir.u8string().c_str(), ec.message().c_str());
+    }
+    ensure_music_guides();
+    g_root = find_root();
+    for (const auto* serial : {"SCUS-94182", "SLUS-01323", "SLUS-00670", "SLUS-01030"}) {
+        const auto pack = AcPacks::media(g_exe_dir) / AcPacks::name(serial);
+        for (const auto* subdir : {"dump/fmv", "dump/textures", "dump/music", "fmv", "textures"}) {
+            std::error_code ec;
+            fs::create_directories(pack / subdir, ec);
+            if (ec) std::fprintf(stderr, "Could not create %s: %s\n",
+                                 (pack / subdir).u8string().c_str(), ec.message().c_str());
+        }
+    }
+    for (int g = 0; g < kGameCount; ++g) {
+        GameState& s = g_state[g];
+        s.default_roster = read_roster(g);
+        const size_t n = std::max<size_t>(1, s.default_roster.size());
+        s.edit.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            s.edit[i].fill(0);
+            if (i < s.default_roster.size()) set_buf(s.edit[i].data(), s.default_roster[i]);
+        }
+    }
+    set_buf(g_common.memcard_dir, (AcPacks::user_dir(g_root) / "saves").string());
+    init_fields();
+    reset_binds(0);
+    reset_binds(1);
+    reset_padmap();
+    reset_hotkeys();
+    load_hub();
+    if (single_title) {
+        auto& game = g_state[selected];
+        for (int i = 1; i + 1 < argc; ++i) {
+            if (std::strcmp(argv[i], "--disc") != 0) continue;
+            const auto disc = fs::absolute(argv[++i], ec).lexically_normal();
+            if (ec) continue;
+            int slot = std::clamp(game.boot, 1, (int)game.edit.size()) - 1;
+            for (size_t j = 0; j < game.edit.size(); ++j) {
+                if (fs::equivalent(disc, game.edit[j].data(), ec)) slot = (int)j;
+            }
+            game.boot = slot + 1;
+            set_buf(game.edit[slot].data(), disc.string());
+        }
+    }
+    load_mod_features();
+}
+
 // RecompLauncher owns updates and the process lifetime. Run the packaged
 // adapter directly without initializing a window or using a command shell.
 static int managed_main(int argc, char** argv) {
@@ -2085,8 +2180,7 @@ int ac_title_launcher(int argc, char** argv, const fs::path& exe) {
     int selected = 0;
     while (selected < kGameCount && exe.stem() != kGames[selected].exe) ++selected;
     if (selected == kGameCount) return -1;
-    auto root = exe.parent_path();
-    if (root.filename() == "build-release") root = root.parent_path();
+    const auto root = AcPacks::project(exe.parent_path());
     // Preserve custom game configs and CLI arguments for the runtime launcher.
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--launcher")) continue;
@@ -2106,62 +2200,21 @@ int main(int argc, char** argv) {
     const char* base = SDL_GetBasePath();
     g_exe_dir = base ? fs::path(base) : fs::current_path();
     if (g_exe_dir.filename().empty()) g_exe_dir = g_exe_dir.parent_path();
-    // Extracted distributions put the writable setup project in runtime/.
-    // Development builds and the AppImage use the original flat project.
-    std::error_code ec;
-    const auto runtime = g_exe_dir / "runtime";
-    if (single_title && g_exe_dir.filename() == "build-release")
-        g_exe_dir = g_exe_dir.parent_path();
-    if (!single_title && fs::is_regular_file(runtime / "setup-files.json", ec))
-        g_exe_dir = runtime;
+    g_exe_dir = AcPacks::project(g_exe_dir);
 #ifdef __linux__
-    if (g_exe_dir == runtime) ac_linux_toolchain(runtime);
+    if (g_exe_dir.filename() == "runtime") ac_linux_toolchain(g_exe_dir);
 #endif
     const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
-    if (!single_title && managed && *managed) return managed_main(argc, argv);
-    ensure_music_guides();
-    g_root = find_root();
-    for (const auto* serial : {"SCUS-94182", "SLUS-01323", "SLUS-00670", "SLUS-01030"}) {
-        const auto pack = g_exe_dir / "mods" / AcPacks::name(serial);
-        for (const auto* subdir : {"dump/fmv", "dump/textures", "dump/music", "replacement/fmv", "replacement/textures"}) {
-            std::error_code ec;
-            fs::create_directories(pack / subdir, ec);
-            if (ec) std::fprintf(stderr, "Could not create %s: %s\n",
-                                 (pack / subdir).u8string().c_str(), ec.message().c_str());
-        }
+    const bool local_editor = !single_title && argc == 3 && !std::strcmp(argv[1], "--edit-local-mods");
+    if (!single_title && managed && *managed && !local_editor) return managed_main(argc, argv);
+    if (local_editor) {
+        while (selected < kGameCount && std::strcmp(kGames[selected].id, argv[2])) ++selected;
+        if (selected == kGameCount) return 1;
+        g_root = managed && *managed ? fs::u8path(managed) : AcPacks::user_dir(g_exe_dir);
+        if (!g_root.is_absolute()) return 1;
+    } else {
+        load_launcher_settings(argc, argv, selected);
     }
-    for (int g = 0; g < kGameCount; ++g) {
-        GameState& s = g_state[g];
-        s.default_roster = read_roster(g);
-        const size_t n = std::max<size_t>(1, s.default_roster.size());
-        s.edit.resize(n);
-        for (size_t i = 0; i < n; ++i) {
-            s.edit[i].fill(0);
-            if (i < s.default_roster.size()) set_buf(s.edit[i].data(), s.default_roster[i]);
-        }
-    }
-    set_buf(g_common.memcard_dir, (g_root / "saves").string());
-    init_fields();
-    reset_binds(0);
-    reset_binds(1);
-    reset_padmap();
-    reset_hotkeys();
-    load_hub();
-    if (single_title) {
-        auto& game = g_state[selected];
-        for (int i = 1; i + 1 < argc; ++i) {
-            if (std::strcmp(argv[i], "--disc") != 0) continue;
-            const auto disc = fs::absolute(argv[++i], ec).lexically_normal();
-            if (ec) continue;
-            int slot = std::clamp(game.boot, 1, (int)game.edit.size()) - 1;
-            for (size_t j = 0; j < game.edit.size(); ++j) {
-                if (fs::equivalent(disc, game.edit[j].data(), ec)) slot = (int)j;
-            }
-            game.boot = slot + 1;
-            set_buf(game.edit[slot].data(), disc.string());
-        }
-    }
-    load_mod_features();
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "launcher: SDL_Init failed: %s\n", SDL_GetError());
@@ -2170,7 +2223,8 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    const auto caption = std::string(single_title ? kGames[selected].title : "Armored Core") + " - Launcher";
+    const auto caption = std::string(single_title || local_editor ? kGames[selected].title : "Armored Core") +
+                         (local_editor ? " - Local Mods" : " - Launcher");
     // Keep the Set Up footer and title reachable on a 720p desktop. Fit
     // each axis independently so a short display still gets a wide form.
     int initial_width = 1180, initial_height = 800;
@@ -2229,6 +2283,12 @@ int main(int argc, char** argv) {
     int first_tab = std::getenv("AC_HUB_TAB") ? std::atoi(std::getenv("AC_HUB_TAB")) : -1;
     bool initial_focus = true;
     bool running = true;
+    LocalModMenu local_mods;
+    local_mods.can_play = local_editor && managed && *managed;
+    local_mods.runtime = local_mods.can_play ? g_root / "runtime" : g_exe_dir;
+    bool editing_mods = local_editor, focus_mods_button = false;
+    if (editing_mods) local_mods.load(selected);
+    auto local_result = LocalModMenu::Result::Cancel;
     refresh_pads();
     while (running && g_launch < 0) {
 #ifdef AC1_RETROACHIEVEMENTS
@@ -2371,7 +2431,7 @@ int main(int argc, char** argv) {
         const bool focus_play = pressed(ImGuiKey_F5, ImGuiKey_GamepadStart);
         const int step = int(pressed(ImGuiKey_F2, ImGuiKey_GamepadR1)) -
                          int(pressed(ImGuiKey_F1, ImGuiKey_GamepadL1));
-        if (step) {
+        if (step && !editing_mods) {
             do {
                 active_tab = (active_tab + step + 8) % 8;
                 if (single_title && selected != 0 && active_tab == 6) continue;
@@ -2398,6 +2458,24 @@ int main(int argc, char** argv) {
         ImGui::Begin("##root", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBackground);
+
+        if (editing_mods) {
+            local_result = back || !running ? LocalModMenu::Result::Cancel : local_mods.draw(selected);
+            if (local_result != LocalModMenu::Result::Editing) {
+                if (local_editor) running = false;
+                else {
+                    editing_mods = false;
+                    focus_mods_button = true;
+                    first_tab = 0;
+                }
+            }
+            ImGui::End();
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            SDL_GL_SwapWindow(win);
+            if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_Delay(45);
+            continue;
+        }
 
         // Header: brand mark, title, subtitle, cyan rule.
         {
@@ -2512,16 +2590,57 @@ int main(int argc, char** argv) {
                 g_row_x = ImGui::GetContentRegionAvail().x * 0.48f;
                 ImGui::BeginDisabled(linking);
                 panel_game(selected);
+                const float mod_width = ImGui::CalcTextSize("Local Mods").x + 2 * ImGui::GetStyle().FramePadding.x;
+                if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + mod_width <=
+                    ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+                    ImGui::SameLine();
+                if (ImGui::Button("Local Mods")) {
+                    local_mods.load(selected);
+                    editing_mods = true;
+                }
+                if (focus_mods_button) {
+                    focus_menu_item();
+                    focus_mods_button = false;
+                }
+                if (ImGui::IsItemHovered())
+                    tooltip("Open the mods folder and configure installed add-ons for this game.");
                 ImGui::EndDisabled();
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
             if (tab("Video", 1)) {
-                two_panels([&] { panel_display(selected); }, panel_graphics);
+                if (ImGui::BeginTabBar("video", ImGuiTabBarFlags_FittingPolicyScroll)) {
+                    if (ImGui::BeginTabItem("Display")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { panel_display(selected); }, panel_pacing);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Resolution & PGXP")) {
+                        enter_menu_panel(down);
+                        two_panels(panel_resolution, panel_graphics);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Filters & CRT")) {
+                        enter_menu_panel(down);
+                        two_panels(panel_filtering, panel_effects);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Textures & Bezels")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { texture_controls(selected); }, bezel_controls);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Custom FMVs")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { fmv_controls(selected); }, [&] { fmv_dump_controls(selected); });
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
                 ImGui::EndTabItem();
             }
             if (tab("Audio", 2)) {
-                two_panels(panel_audio, [] {});
+                two_panels(panel_audio, [&] { music_controls(selected); });
                 ImGui::EndTabItem();
             }
             if (tab("Controls", 3)) {
@@ -2573,14 +2692,24 @@ int main(int argc, char** argv) {
                 }
                 ImGui::EndTabItem();
             }
-            if (tab("Mods", 4)) {
-                panel_begin("p_mods", ImGui::GetContentRegionAvail().x);
-                panel_mods(selected);
-                ImGui::EndChild();
+            if (tab("Cheats", 4)) {
+                two_panels([&] { cheat_controls(selected); }, [&] { cheat_options(selected); });
                 ImGui::EndTabItem();
             }
             if (tab("System", 5)) {
-                two_panels([&] { panel_system(selected); }, panel_saves);
+                if (ImGui::BeginTabBar("system", ImGuiTabBarFlags_FittingPolicyScroll)) {
+                    if (ImGui::BeginTabItem("General & Undub")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { panel_system(selected); }, [&] { undub_controls(selected); });
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Saves & Speed")) {
+                        enter_menu_panel(down);
+                        two_panels(panel_saves, panel_speed);
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
                 ImGui::EndTabItem();
             }
 #if defined(__linux__) || defined(_WIN32)
@@ -2690,9 +2819,11 @@ int main(int argc, char** argv) {
 #ifdef AC1_RETROACHIEVEMENTS
     Achievements::shutdown();
 #endif
-    save_mod_features();
-    save_hub();
-    apply_settings();
+    if (!local_editor) {
+        save_mod_features();
+        save_hub();
+        apply_settings();
+    }
 
 #if defined(__linux__) || defined(_WIN32)
     LinkVS::lookup.close();
@@ -2709,6 +2840,12 @@ int main(int argc, char** argv) {
     if (fmv_dump) SDL_DestroyProcess(fmv_dump);
     SDL_Quit();
 
+    if (local_editor) {
+        // A managed launch proceeds only on Save & Play. Saving in the
+        // standalone command-line editor is also a successful operation.
+        const bool saved = local_result == LocalModMenu::Result::Saved && !local_mods.can_play;
+        return saved || local_result == LocalModMenu::Result::Play ? 0 : 2;
+    }
     if (g_launch >= 0 && !launch_game(g_launch, g_own_launcher)) {
         std::fprintf(stderr, "launcher: could not start %s in %s\n", kGames[g_launch].exe,
                      g_exe_dir.string().c_str());

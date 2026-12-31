@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 sealed class AC1Display
 {
-    readonly string runtime, title, mods, launcher, session;
+    readonly string runtime, title, features, launcher, session;
     long stamp;
     float poll;
     int width, mode=-1, vsync=-1;
@@ -23,13 +23,13 @@ sealed class AC1Display
         root=System.Environment.GetEnvironmentVariable("AC1_DATA")??Path.Combine(root,".local");
         runtime=Path.Combine(root,"settings.toml");
         title=Path.Combine(root,"games",System.Environment.GetEnvironmentVariable("AC1_TITLE")??"armored-core","settings.toml");
-        mods=Path.Combine(root,"mods/state.toml");
+        features=Path.Combine(root,"features/state.toml");
         launcher=Path.Combine(root,"launcher.ini");
         string link=System.Environment.GetEnvironmentVariable("AC1_LINK_FOLDER");
         if (!string.IsNullOrEmpty(link)) {
             runtime=Path.Combine(link,"settings.toml");
             title=Path.Combine(link,"games/armored-core/settings.toml");
-            mods=Path.Combine(link,"mods/state.toml");
+            features=Path.Combine(link,"features/state.toml");
         }
         string token=System.Environment.GetEnvironmentVariable("AC1_RETURN_FILE");
         session=string.IsNullOrEmpty(token)?null:token+".video";
@@ -40,21 +40,29 @@ sealed class AC1Display
     static Dictionary<string,string> Read(string path,string section) {
         var values=new Dictionary<string,string>();
         if (!File.Exists(path)) return values;
-        bool feature=section.StartsWith("@"), active=section=="", enabled=false;
+        // The launcher and runtime serialize feature keys in different orders.
+        // Select the complete block, including its resources and values.
+        bool feature=section.StartsWith("@"), active=section=="";
+        string id=feature?section.Substring(1):"";
+        string package=id=="bezel"?"psx.presentation.bezel":"psx.enhancement."+id;
         foreach (var source in File.ReadAllLines(path)) {
             string line=source.Trim();
             if (line.StartsWith("[")) {
                 if (!feature) active=line=="["+section+"]";
-                else if (line=="[[feature]]") { active=false; enabled=false; }
+                else if (line!="[feature.values]" && line!="[feature.resources]") {
+                    if (active && Get(values,"id")==id && Get(values,"package_id")==package) break;
+                    values.Clear();
+                    active=line=="[[feature]]";
+                }
                 continue;
             }
             int eq=line.IndexOf('=');
             if (eq<1) continue;
             string k=line.Substring(0,eq).Trim(),v=line.Substring(eq+1).Trim().Trim('"');
-            if (feature && k=="id") active="@"+v==section;
-            if (active && k=="enabled") enabled=v=="true";
-            if (active && (!feature || enabled)) values[k]=v;
+            if (active) values[k]=v.Replace("\\\\","\\");
         }
+        if (feature && (Get(values,"id")!=id || Get(values,"package_id")!=package ||
+                        Get(values,"enabled")!="true")) values.Clear();
         return values;
     }
     static string Get(Dictionary<string,string> d,string k,string fallback="") {
@@ -91,7 +99,7 @@ sealed class AC1Display
         poll=Time.unscaledTime+.5f;
         try {
             long live=File.GetLastWriteTimeUtc(runtime).Ticks, saved=File.GetLastWriteTimeUtc(title).Ticks;
-            long next=live+saved+File.GetLastWriteTimeUtc(mods).Ticks+File.GetLastWriteTimeUtc(launcher).Ticks;
+            long next=live+saved+File.GetLastWriteTimeUtc(features).Ticks+File.GetLastWriteTimeUtc(launcher).Ticks;
             if (session!=null) next+=File.GetLastWriteTimeUtc(session).Ticks;
             if (next==stamp) return;
             // The launcher stages the selected title's settings into the runtime.
@@ -103,10 +111,15 @@ sealed class AC1Display
             MouseAim=Get(controls,"mouse_aim")=="true";
             MouseAimSensitivity=Mathf.Clamp(Number(controls,"mouse_aim_sensitivity",100),25,200)/100f;
             var hub=Read(launcher,"");
-            var bezel=Read(mods,"@bezel");
-            SetBezel(Get(bezel,"artwork"));
-            var image=Read(mods,"@image-filtering");
-            var crt=Read(mods,"@crt-filter");
+            var bezel=Read(features,"@bezel");
+            string art=Get(bezel,"artwork");
+            string preset=System.Environment.GetEnvironmentVariable("AC1_RL_BEZEL");
+            if (preset=="off") art="";
+            else if (preset=="raven" || preset=="crown" || preset=="eclipse")
+                art=Path.Combine("features","bundled","psx.presentation.bezel","1.0.0","bezels",preset+".png");
+            SetBezel(art);
+            var image=Read(features,"@image-filtering");
+            var crt=Read(features,"@crt-filter");
             string aspect=Get(video,"aspect_ratio");
             var menu=Read(session,"");
             int mouseSensitivity=Number(menu,"mouse",-1);
@@ -138,9 +151,14 @@ sealed class AC1Display
             }
             Smooth=Get(image,"smoothing",Get(video,"antialiasing")=="true"?"smooth":"sharp")=="smooth";
             string model=Get(crt,"screen_model",Get(video,"crt_filter"));
+            string filter=System.Environment.GetEnvironmentVariable("AC1_RL_FILTER");
+            if (filter=="smooth" || filter=="sharp" || filter=="off") Smooth=filter=="smooth";
+            string forcedModel=System.Environment.GetEnvironmentVariable("AC1_RL_CRT");
+            if (!string.IsNullOrEmpty(forcedModel)) model=forcedModel;
             Model=model=="crt"?1:model=="composite"?2:model=="trinitron"?3:0;
             Scanlines=Get(crt,"scanlines",Get(video,"scanlines")=="true"?"on":"off")=="on" ?
                 Mathf.Clamp01(Number(crt,"scanline_strength",50)/100f):0;
+            if (forcedModel=="off") Scanlines=0;
             Debug.Log($"AC1 display mode={mode} width={width} aspect={aspect} vsync={sync} lock30={cap} interpolation={Interpolate} refresh={rate} smooth={Smooth} screen={model} scanlines={Scanlines}");
             stamp=next;
         } catch(IOException) { }

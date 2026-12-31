@@ -18,6 +18,8 @@ DRIVER = r"""
 static const uint32_t title[] = {0x80011e6cu, 0x80011e94u, 0x80011d84u};
 static const uint32_t linux_id[] = {0xceb7a4dau, 0xb79a1726u, 0x81739d13u};
 static const uint32_t win_id[] = {0xc2905d0bu, 0x53e540a1u, 0x53e540a1u};
+static const uint32_t linux_model[] = {0x01fd9acdu, 0x9e7fbbcau, 0xa887647au};
+static const uint32_t win_model[] = {0x41c1fd7bu, 0xb6b393b8u, 0xb6b393b8u};
 static const uint32_t emitter = 0x6fd56f02u;
 
 static void verify(unsigned i, uint32_t *input, unsigned receiver, int expected) {
@@ -51,10 +53,48 @@ int main(void) {
         const uint32_t local = WINDOWS_READER ? win_id[i] : linux_id[i];
         uint32_t data[10] = {BOOT_STATE_MAGIC, 11, 0xc4daeb88u, title[i], 0x4933800eu,
                              39, 18, 19, 0xdbf49387u, 0x11223344};
+        const uint32_t model = WINDOWS_READER ? win_model[i] : linux_model[i];
+        const uint32_t peer = WINDOWS_READER ? linux_model[i] : win_model[i];
         verify(i, data, local, 1); /* Oldest original slot. */
+        verify(i, data, model, 1);
         data[4] = 0xb493b3fau;
         data[8] = 0xbb2d7effu;
         verify(i, data, local, 1); /* AC1Recomp 0.2.18. */
+        verify(i, data, model, 1);
+        data[4] = emitter;
+        data[8] = local;
+        verify(i, data, model, 0); /* Current-emitter model imports require PGXP. */
+        data[8] = peer;
+        verify(i, data, model, 0);
+        data[5] = 0x20027u;
+        const int pgxp = PSX_OVERLAY_ABI_TAG == 0x20027u;
+        verify(i, data, model, pgxp);
+        for (unsigned j = 0; j < 9; ++j) {
+            data[j] ^= 1u;
+            verify(i, data, model, 0);
+            data[j] ^= 1u;
+        }
+        data[8] = linux_id[i];
+        verify(i, data, model, pgxp);
+        data[2] ^= 1u;
+        verify(i, data, model, 0);
+        data[2] ^= 1u;
+        data[8] = win_id[i];
+        verify(i, data, model, pgxp);
+        data[8] = model;
+        verify(i, data, local, 0); /* No downgrade to old builds. */
+        verify(i, data, model, 0); /* Already native. */
+        data[8] = 0x1c13d851u; /* Windows setup host. */
+        verify(i, data, model, 0);
+        data[8] = 0x0d77067eu;
+        verify(i, data, model, 0);
+        for (unsigned j = 0; j < 3; ++j) {
+            if (j == i) continue;
+            data[8] = linux_model[j];
+            verify(i, data, model, 0);
+            data[8] = linux_id[j];
+            verify(i, data, model, 0);
+        }
         data[4] = emitter;
         data[5] = 0x20027u;
         data[8] = linux_id[i];

@@ -51,12 +51,19 @@ done
 
 if [[ $image == *.tar.gz ]]; then
     for game in AC1 ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena; do
-        "${sandbox[@]}" --chdir "$app/runtime" "$app/runtime/$game" --setup-selfcheck >>checks || test $? = 2
+        "${sandbox[@]}" --chdir "$app/runtime" "$app/$game" --setup-selfcheck >>checks || test $? = 2
     done
 else
-    # Use AppRun's standalone environment, replacing only the interactive UI.
-    sed '/^exec "\$SOURCE\/ArmoredCoreLauncher"/c\for game in AC1 ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena; do ./"$game" --setup-selfcheck || test $? = 2; done' \
-        "$app/AppRun" >"$app/Check"
+    # Exercise the same self-check in release and reusable-preview images.
+    # Stop before either interactive branch and use the packaged runtime.
+    sed '/^CONFIG_ROOT=/,$d' "$app/AppRun" >"$app/Check"
+    cat >>"$app/Check" <<'SELFCHECK'
+export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cd "$PAYLOAD/project/runtime"
+for game in AC1 ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena; do
+    "$PAYLOAD/project/$game" --setup-selfcheck || test $? = 2
+done
+SELFCHECK
     "${sandbox[@]}" /bin/sh "$app/Check" >checks
 fi
 cat checks
@@ -65,16 +72,16 @@ test "$(grep -c '"toolchain_ready": true' checks)" = 3
 # Run the real packaged entry point and generate, compile and link a game.
 "${sandbox[@]}" --setenv RECOMPLAUNCHER 1 --setenv RECOMPLAUNCHER_DATA "$work/data" \
     "$entry" --prepare --ac1="$disc"
-test -x data/AC1
-test -s data/AC1.execution.json
-grep -q 'PSX_HAVE_VULKAN=1' data/cache/build/build.ninja
-grep -aq 'vulkan: device =' data/AC1
-cache=data/cache/build/CMakeCache.txt
+test -x data/runtime/AC1
+test -s data/runtime/AC1.execution.json
+grep -q 'PSX_HAVE_VULKAN=1' data/runtime/cache/build/build.ninja
+grep -aq 'vulkan: device =' data/runtime/AC1
+cache=data/runtime/cache/build/CMakeCache.txt
 if [[ $image == *.tar.gz ]]; then
     sdk=( "$app/runtime/toolchain" )
-    test ! -e data/toolchain
+    test ! -e data/runtime/toolchain
 else
-    sdk=( "$work/data/cache/ACRecomp"/toolchain-* )
+    sdk=( "$work/data/runtime/cache/ACRecomp"/toolchain-* )
 fi
 test "${#sdk[@]}" = 1
 for pair in CMAKE_C_COMPILER:bin/clang CMAKE_CXX_COMPILER:bin/clang++ \
@@ -83,6 +90,6 @@ for pair in CMAKE_C_COMPILER:bin/clang CMAKE_CXX_COMPILER:bin/clang++ \
 done
 grep '^OPENGL_gl_LIBRARY:' "$cache" | grep -F "=${sdk[0]}/sysroot/"
 test -s "${sdk[0]}/sysroot/usr/include/GL/gl.h"
-ldd data/AC1 >libs
+ldd data/runtime/AC1 >libs
 if grep 'not found' libs; then exit 1; fi
 echo "Offline setup passed for ${image##*/}"

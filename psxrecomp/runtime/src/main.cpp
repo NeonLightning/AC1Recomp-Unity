@@ -176,6 +176,9 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "host_enhancements.h"
 #include "func_override.h"
 #include "mod_runtime.h"
+#ifdef AC1_MODEL_MODS
+#include "ac_model.h"
+#endif
 #include "video_texture_filter.h"
 #include "video_telemetry.h"
 #include "host_launch_timing.h"
@@ -1439,6 +1442,9 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
  * FMV entry does not treat the tip as a fresh gap (permanent black blank). */
 extern "C" void psx_frontend_on_rb_snap_loaded(void) {
     ac_preload_cancel();
+#ifdef AC1_MODEL_MODS
+    acmodel::invalidate();
+#endif
     ++s_fmv_timeline_epoch;
     const int media = gpu_display_is_depth24() || mdec_recently_active(8) ||
                       cdrom_fmv_stream_pending() || cdrom_xa_stream_active();
@@ -3154,6 +3160,11 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
     // Last-ditch only (should be unreachable on a normal launch); a bare "." so
     // we never silently resolve against an unrelated cwd deeper in the tree.
     if (exe_dir.empty()) exe_dir = fs::path(".");
+#if defined(PSX_GAME_SETUP_HOST)
+    // The four public executables share one private runtime directory.
+    if (fs::is_regular_file(exe_dir / "runtime/setup-files.json", ec))
+        exe_dir /= "runtime";
+#endif
     return exe_dir;
 }
 
@@ -18575,7 +18586,7 @@ struct OvlModSet { std::string p, f, o, v; };
 std::vector<OvlModSet> g_ovl_mod_posts;
 /* The provider never touches the mod catalogue itself (it may run on the GL
  * thread): every change is posted here, recorded in the catalogue and saved
- * to mods/state.toml on the main thread, and handed to a live-capable plugin.
+ * to features/state.toml on the main thread, and handed to a live-capable plugin.
  * option == NULL is the feature switch (value "true"/"false"): restart.
  * During netplay the plan is negotiated with the peers, so nothing changes --
  * except an option of a host-only feature (CRT Filter, Image Filtering,
@@ -18751,7 +18762,7 @@ std::atomic<int> g_ovl_sess_scale{0}, g_ovl_sess_volume{-1}, g_ovl_sess_port{-1}
 /* Restart game: the next relaunch is a cold boot. */
 std::atomic<int> g_ovl_restart_cold{0};
 /* The look rows. Each is one mod feature or option, or one runtime [video]
- * setting; every change is saved (mods/state.toml, settings.toml) as the
+ * setting; every change is saved (features/state.toml, settings.toml) as the
  * launcher would save it. A row answers its posted value until the session
  * ends, so a change that waits for the restart does not jump back. */
 struct OvlLookRow { const char* p; const char* f; const char* o; const char* const* values; int n; };
@@ -19597,10 +19608,19 @@ static const PsxRuntimeMenuHost kRuntimeMenuHost = {
 #include "ac_linux_toolchain.hpp"
 #endif
 int main(int argc, char** argv) {
-#if defined(__linux__) && defined(PSX_GAME_SETUP_HOST)
+#if defined(PSX_GAME_SETUP_HOST)
+    const auto setup_dir = exe_dir_from_argv(argv[0]);
     std::error_code path_error;
-    const auto program = std::filesystem::read_symlink("/proc/self/exe", path_error);
-    if (!path_error) ac_linux_toolchain(program.parent_path());
+    if (std::filesystem::is_regular_file(setup_dir / "setup-files.json", path_error)) {
+        std::filesystem::current_path(setup_dir, path_error);
+        if (path_error) {
+            std::fprintf(stderr, "Cannot open runtime folder: %s\n", path_error.message().c_str());
+            return 1;
+        }
+    }
+#ifdef __linux__
+    ac_linux_toolchain(setup_dir);
+#endif
 #endif
     psx_disc_warning_set("");
     g_main_argc = argc;
@@ -21165,8 +21185,12 @@ int main(int argc, char** argv) {
             if (!disc.empty())
                 ac_rerelease = PSXRecompV4::identify_disc(disc, game_id, 0, false, false).detected_serial == "SLUS-01323";
         }
+        // A generated binary lives one directory below the launcher and Unity.
+        // Keep player content and feature state in the same place for both.
+        auto project = exe_dir_from_argv(argv[0]);
+        if (project.filename() == "build-release") project = project.parent_path();
         if (!PSXRecompV4::mod_runtime_initialize(
-                exe_dir_from_argv(argv[0]) / "mods", game_id,
+                project / "mods", game_id,
                 game_entry_pc, text_guard_exe_path, &mod_error, ac_rerelease)) {
             std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                          mod_error.c_str());
@@ -23255,6 +23279,9 @@ session_reboot:
     ac_cheats = {};
     ac_cheat_profile = nullptr;
     ac_analog_layout = nullptr;
+#ifdef AC1_MODEL_MODS
+    acmodel::bind(acmodel::Disc::Unknown);
+#endif
     ac_camera_step = -1;
     ac_hard_lock_setting = -1;
     g_ovl_sess_hard_lock = -1;
@@ -23311,6 +23338,16 @@ session_reboot:
         if (ac_analog_layout == &AcAnalog::moa ||
             (!net_cfg.enabled && !sio1_link_active && extraArena))
             ac_hard_lock.profile = &AcHardLock::moa_profile;
+#ifdef AC1_MODEL_MODS
+        // Reuse the validated single-player disc selection. This never
+        // depends on enabling native analogue controls or Target Assist.
+        if (ac_hard_lock.profile == &AcHardLock::ac1_profile)
+            acmodel::bind(ident.detected_serial == game_id ? acmodel::Disc::Ac10 : acmodel::Disc::Ac11);
+        else if (ac_hard_lock.profile == &AcHardLock::pp_profile)
+            acmodel::bind(acmodel::Disc::PP);
+        else if (ac_hard_lock.profile == &AcHardLock::moa_profile)
+            acmodel::bind(acmodel::Disc::MoA);
+#endif
         if (ac_hard_lock.profile) {
             ac_hard_lock_setting = ac_hard_lock_user_pref ? 1 : 0;
         }

@@ -16,6 +16,9 @@ sealed class AC1Menu : IDisposable
     int windowW, windowH;
     GUIStyle counterStyle, cacheWarning;
     Rect counterBox;
+    // Read-only geometry for presentation hooks. Mods never reposition these.
+    public Rect CounterBounds { get; private set; }
+    public Rect CacheBounds { get; private set; }
     int visibleFrame=-1, cacheHeight;
     bool menuVisible;
     long cacheStamp;
@@ -71,7 +74,9 @@ sealed class AC1Menu : IDisposable
     // The native FPS overlay requires a full frame readback. Keep geometry
     // streaming while the counter is visible, including during scale changes.
     public void DrawCounter() {
-        if (fps==null || Event.current.type!=EventType.Repaint) return;
+        if (Event.current.type!=EventType.Repaint) return;
+        CounterBounds=default;
+        if (fps==null) return;
         if (Time.unscaledTime>=nextRead) {
             nextRead=Time.unscaledTime+.15f;
             try {
@@ -108,6 +113,7 @@ sealed class AC1Menu : IDisposable
         }
         if (string.IsNullOrEmpty(counter.text) || Visible) return;
         Rect box=counterBox;
+        CounterBounds=new Rect(box.x,box.y,box.width,box.height+(Performance!=null?48:0));
         var old=GUI.color;
         GUI.color=new Color(0,0,0,.82f);
         GUI.DrawTexture(box,Texture2D.whiteTexture);
@@ -141,10 +147,15 @@ sealed class AC1Menu : IDisposable
         return icon;
     }
 
-    void DrawCacheIcon() {
+    public static Rect CacheSlot() {
         float size=Mathf.Clamp(Mathf.Round(Screen.height/32f),18f,40f);
         float inset=Mathf.Round(size*.5f);
-        var rect=new Rect(Screen.width-inset-size,Screen.height-inset-size,size,size);
+        return new Rect(Screen.width-inset-size,Screen.height-inset-size,size,size);
+    }
+
+    void DrawCacheIcon() {
+        var rect=CacheSlot();
+        CacheBounds=rect;
         var matrix=GUI.matrix;
         var color=GUI.color;
         GUI.color=Color.white;
@@ -157,7 +168,9 @@ sealed class AC1Menu : IDisposable
     // Planned work has a dedicated display. Never leave a completion
     // notification over the HUD for a successful background build.
     public void DrawCacheStatus(bool loadingScreen) {
-        if (cache==null || Event.current.type!=EventType.Repaint || Visible) return;
+        if (Event.current.type!=EventType.Repaint) return;
+        CacheBounds=default;
+        if (cache==null || Visible) return;
         if (Time.unscaledTime>=nextCacheRead) {
             nextCacheRead=Time.unscaledTime+.15f;
             try {
@@ -189,6 +202,7 @@ sealed class AC1Menu : IDisposable
         float w=Mathf.Min(Mathf.Ceil(size.x)+18,Mathf.Max(1,Screen.width-24));
         float h=Mathf.Ceil(size.y)+6;
         var box=new Rect(Screen.width-w-12,Screen.height-h-12,w,h);
+        CacheBounds=box;
         var old=GUI.color;
         GUI.color=new Color(0,0,0,.84f);
         GUI.DrawTexture(box,Texture2D.whiteTexture);
@@ -238,6 +252,7 @@ sealed class AC1Menu : IDisposable
         UnityEngine.Object.Destroy(material);
         if(draw!=null) try {
             foreach(string name in new[]{"draw","next","atlas","fps","fps.new","cache","cache.new"}) File.Delete(Path.Combine(dir,name));
+            AC1HudMods.Cleanup(dir);
             Directory.Delete(dir);
         } catch(IOException) { }
     }

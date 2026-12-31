@@ -47,7 +47,7 @@ if [[ "${PAYLOAD}" != "${PAYLOAD_BASE}" && -d "${PAYLOAD_BASE}" ]]; then
   mv "${PAYLOAD_BASE}" "${PAYLOAD}"
 fi
 
-PROJECT_PAYLOAD="${PAYLOAD}/project"
+PROJECT_PAYLOAD="${PAYLOAD}/project/runtime"
 mkdir -p "${PROJECT_PAYLOAD}"
 python3 scripts/setup_release.py sdk "$PROJECT_PAYLOAD"
 if [[ ${AC1RECOMP_PREVIEW:-0} == 1 ]]; then
@@ -74,11 +74,12 @@ psxrecomp/tools/stage_setup_sdk.sh \
   --allow-no-toolchain
 
 # The managed entry point runs the packaged project directly. Match the
-# tarball SDK, including its OpenBIOS copy and built-in mod catalog.
+# tarball SDK, including its OpenBIOS copy and built-in features.
 cp -a "$PAYLOAD/bios" "$PROJECT_PAYLOAD/"
-mkdir -p "$PROJECT_PAYLOAD/mods"
-cp -a "$PAYLOAD/mods/bundled" "$PROJECT_PAYLOAD/mods/"
+mkdir -p "$PROJECT_PAYLOAD/features"
+cp -a "$PAYLOAD/features/bundled" "$PROJECT_PAYLOAD/features/"
 python3 -B scripts/stage_recomplauncher.py "$PROJECT_PAYLOAD" build-recompiler
+python3 -B scripts/setup_release.py layout "$PAYLOAD/project"
 cp recomplauncher.json "$PAYLOAD/"
 for file in bios/openbios.bin bios/OpenBIOS.LICENSE; do
   [[ -s "${PAYLOAD}/${file}" ]] || {
@@ -95,7 +96,7 @@ TOOL_ID="$(cd "$PAYLOAD/toolchain" && find . -type f -print0 |
 
 # Include SDK changes even when the setup hosts did not relink. Hash
 # relative paths so the same payload works across checkout locations.
-BUILD_ID="$(cd "$PROJECT_PAYLOAD" && find . -type f -print0 |
+BUILD_ID="$(cd "$PAYLOAD/project" && find . -type f -print0 |
   LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
 cat >"${TEMP}/AppRun" <<EOF
 #!/bin/sh
@@ -106,7 +107,7 @@ PAYLOAD="\$APPDIR/usr/share/${NAME}"
 # and the setup process can outlive the launcher that owns the mount.
 # RecompLauncher owns all persistent game data under RECOMPLAUNCHER_DATA.
 if [ -n "\${RECOMPLAUNCHER_DATA:-}" ]; then
-    TOOLS="\$RECOMPLAUNCHER_DATA/cache/ACRecomp"
+    TOOLS="\$RECOMPLAUNCHER_DATA/runtime/cache/ACRecomp"
 else
     TOOLS="\${XDG_CACHE_HOME:-\${HOME:?HOME must be set}/.cache}/ACRecomp"
 fi
@@ -116,15 +117,32 @@ export PSX_OVERLAY_CACHE_DIR="\$TOOLS/overlays/cache"
 export PSX_OVERLAY_CAPTURE_ROOT="\$TOOLS/overlays/captures"
 mkdir -p "\$PSX_OVERLAY_CACHE_DIR" "\$PSX_OVERLAY_CAPTURE_ROOT"
 SDK="\$TOOLS/toolchain-${TOOL_ID}"
-if [ ! -d "\$SDK" ]; then
-    mkdir -p "\$TOOLS"
+# A partial cache can survive a full disk or interrupted cleanup. Refill
+# it from this image before running any setup helper. Saves and overlays
+# live outside this versioned tool directory.
+tools_ready() {
+    for tool in bin/clang bin/clang++ bin/ld.lld bin/cmake bin/ninja bin/llvm-ar bin/llvm-ranlib python/bin/python3; do
+        [ -f "\$1/\$tool" ] && [ -x "\$1/\$tool" ] && [ -s "\$1/\$tool" ] || return 1
+    done
+    for file in retcomm-toolchain.json deps/lib/libSDL3.a deps/lib/libz.a \\
+        sysroot/usr/include/GL/gl.h sysroot/usr/include/curl/curl.h \\
+        sysroot/usr/lib/x86_64-linux-gnu/libGL.so sysroot/usr/lib/x86_64-linux-gnu/libcurl.so; do
+        [ -f "\$1/\$file" ] && [ -s "\$1/\$file" ] || return 1
+    done
+}
+if ! tools_ready "\$SDK"; then
     TEMP_SDK=\$(mktemp -d "\$TOOLS/.toolchain.XXXXXXXX")
     trap 'rm -rf "\$TEMP_SDK"' EXIT
-    cp -a "\$PAYLOAD/toolchain/." "\$TEMP_SDK/"
-    mv -T "\$TEMP_SDK" "\$SDK" || [ -d "\$SDK" ]
+    cp -a "\$PAYLOAD/toolchain" "\$TEMP_SDK/new"
+    tools_ready "\$TEMP_SDK/new" || { echo "The AppImage build tools are incomplete." >&2; exit 1; }
+    if [ -d "\$SDK" ] && [ ! -L "\$SDK" ] && ! tools_ready "\$SDK"; then
+        mv -T "\$SDK" "\$TEMP_SDK/partial" || tools_ready "\$SDK"
+    fi
+    mv -T "\$TEMP_SDK/new" "\$SDK" || tools_ready "\$SDK"
     rm -rf "\$TEMP_SDK"
     trap - EXIT
 fi
+export PSX_DEPS_OFFLINE=1 RETCOMM_TOOLCHAIN_SKIP_UPDATE=1
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH
 unset PYTHONHOME PYTHONPATH CMAKE_GENERATOR CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET
 unset PSXRECOMP_TOOLCHAIN_DIR ZLIB_ROOT SDL3_DIR CMAKE_TOOLCHAIN_FILE CMAKE_PREFIX_PATH PKG_CONFIG_PATH
@@ -145,14 +163,15 @@ CONFIG_ROOT="\$CONFIG_HOME/ACRecomp"
 # Only a preview artifact gets the reusable slot. Managed setup returned
 # above, and a regular AppImage retains its existing versioned project.
 if [ "${AC1RECOMP_PREVIEW:-0}" = 1 ]; then
-    exec "\$RETCOMM_PYTHON" -I -B "\$PAYLOAD/project/scripts/appimage/preview_project.py" \\
+    exec "\$RETCOMM_PYTHON" -I -B "\$PAYLOAD/project/runtime/scripts/appimage/preview_project.py" \\
         "\$CONFIG_ROOT" "\$PAYLOAD/project" "${VERSION}-${BUILD_ID}-${TOOL_ID}" "\$APPDIR/usr/lib" "\$@"
 fi
 PROJECT="\$CONFIG_ROOT/project-${VERSION}-${BUILD_ID}"
 SOURCE="\$PROJECT/source"
+RUNTIME="\$SOURCE/runtime"
 mkdir -p "\$CONFIG_ROOT"
 
-if [ ! -f "\$SOURCE/CMakeLists.txt" ]; then
+if [ ! -f "\$RUNTIME/CMakeLists.txt" ]; then
     STAGING=\$(mktemp -d "\$CONFIG_ROOT/.project.XXXXXXXX")
     mkdir -p "\$STAGING/source"
     cp -a "\$PAYLOAD/project/." "\$STAGING/source/"
@@ -164,21 +183,21 @@ fi
 # Import legacy compiled shards without overwriting anything already in the
 # stable cache. Capture JSON has no game ID, so it stays in place rather
 # than risking attribution to the wrong title; new captures use the stable root.
-if [ -d "\$SOURCE/build-release/cache" ]; then
-    cp -an "\$SOURCE/build-release/cache/." "\$PSX_OVERLAY_CACHE_DIR/"
+if [ -d "\$RUNTIME/build-release/cache" ]; then
+    cp -an "\$RUNTIME/build-release/cache/." "\$PSX_OVERLAY_CACHE_DIR/"
 fi
 # Keep generated game code, settings, cards and build output in this writable
 # XDG project. Old AppImage sidecar data is intentionally ignored.
-mkdir -p "\$SOURCE/games/armored-core/disc" \
-         "\$SOURCE/games/project-phantasma/disc" \
-         "\$SOURCE/games/master-of-arena/disc" \
-         "\$SOURCE/saves" "\$SOURCE/cache"
-export AC1_PROJECT_ROOT="\$SOURCE"
-export ACPP_PROJECT_ROOT="\$SOURCE"
-export ACMOA_PROJECT_ROOT="\$SOURCE"
+mkdir -p "\$RUNTIME/games/armored-core/disc" \
+         "\$RUNTIME/games/project-phantasma/disc" \
+         "\$RUNTIME/games/master-of-arena/disc" \
+         "\$SOURCE/saves" "\$SOURCE/mods/installed" "\$SOURCE/replacements" "\$RUNTIME/cache"
+export AC1_PROJECT_ROOT="\$RUNTIME"
+export ACPP_PROJECT_ROOT="\$RUNTIME"
+export ACMOA_PROJECT_ROOT="\$RUNTIME"
 export LD_LIBRARY_PATH="\$APPDIR/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 unset APPIMAGE
-cd "\$SOURCE"
+cd "\$RUNTIME"
 exec "\$SOURCE/ArmoredCoreLauncher" "\$@"
 EOF
 chmod 0755 "${TEMP}/AppRun"

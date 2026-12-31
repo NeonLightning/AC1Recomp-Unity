@@ -21,11 +21,11 @@ Report game and Unity half-second lows separately. Compare update gaps on a phys
 For a pack generated from your own dumps, install Pillow and NumPy and run the following after upscaling and sharpening. Choose a new output directory. Use one `--keep filename.png` per custom font or deliberately edited mask.
 
 ```sh
-python3 scripts/match_hd_tones.py dump/textures replacement/textures corrected-pages
+python3 scripts/match_hd_tones.py dump/textures textures corrected-pages
 python3 scripts/test_match_hd_tones.py
 ```
 
-The tool reads matching `texpage-*.png` files with a uniform integer scale. It corrects the average RGB of each source footprint using a smoothly interpolated adjustment and preserves black semitransparent shadows. It checks alpha against nearest-neighbor enlargement and clears hidden RGB in transparent pixels. Custom pages passed with `--keep` are copied unchanged. Review the output before installing it under `replacement/textures`. Preserve unrelated files in your pack. No runtime filter is required. Skip this step for packs with intentionally different lighting.
+The tool reads matching `texpage-*.png` files with a uniform integer scale. It corrects the average RGB of each source footprint using a smoothly interpolated adjustment and preserves black semitransparent shadows. It checks alpha against nearest-neighbor enlargement and clears hidden RGB in transparent pixels. Custom pages passed with `--keep` are copied unchanged. Review the output before installing it under `textures`. Preserve unrelated files in your pack. No runtime filter is required. Skip this step for packs with intentionally different lighting.
 
 For an optional brighter armor preview, repeat `--lift-armor filename.png` for identified armor pages. This lifts opaque dark paint above the original brightness, including any other parts sharing those textures. Black, highlights at full intensity, transparent pixels and semitransparent shadows retain their values. Avoid applying it to whole packs.
 
@@ -37,7 +37,15 @@ The mission compiler now has CMake source identity `6fd56f02`. The primary-only 
 
 For a save compatibility check, run `python3 -B unity/test_slot_peers.py` from the candidate source tree alongside the existing state tests. Use disposable copies of both cards and the oldest working original slot. Also make a fresh offline state in the original AC1Recomp build. Verify its resume point on each package, move in combat, write a separate quicksave and load it. Compare the imported cards, slot and thumbnail with their original hashes. Verify the game serial and Master disc token independently. Keep private saves out of the build tree used for packaging.
 
-The original-to-preview path is one-way. In the current candidate, Windows can additionally read the matching Linux PGXP v11 offline profile. Check the exact OpenBIOS identity, game entry, compiler, ABI and both execution IDs in `unity/prepare.py`. AC1 receives `ceb7a4da` at `c2905d0b`, Project Phantasma receives `b79a1726` at `53e540a1`, and Master of Arena receives `81739d13` at `53e540a1`. Keep normal section and resume checks enabled. Raw memory cards, the original program, live sessions and state writers need no changes.
+The original-to-preview path is one-way. In the model preview, the post-GTE observer and host GP0 hook change the execution identifiers. The offline v11 reader in `unity/prepare.py` accepts the preceding release and a matching current peer through title-specific pairs. Require OpenBIOS `c4daeb88`, emitter `6fd56f02`, PGXP ABI `20027`, the game entry, implementation and section checks. Keep older compiler migrations separate. Check the generated manifests before updating the table and test restore from copies on each platform. Retain the normal resume, provider and section checks. Raw memory cards and network snapshots do not use these conversions.
+
+| Game | Earlier Linux | Earlier Windows | Model Linux | Model Windows |
+| --- | --- | --- | --- | --- |
+| AC1 1.0 and 1.1 | `ceb7a4da` | `c2905d0b` | `01fd9acd` | `41c1fd7b` |
+| Project Phantasma | `b79a1726` | `53e540a1` | `9e7fbbca` | `b6b393b8` |
+| Master of Arena | `81739d13` | `53e540a1` | `a887647a` | `b6b393b8` |
+
+When a Linux player ID changes, review the complete execution manifest in `pp_compiler.py` or `moa_compiler.py` before allowing the new build to use its combat plan. Keep each ID paired with the SHA-256 of the corresponding canonical JSON. Run `python3 -B scripts/test_pp_compiler.py` and `python3 -B scripts/test_moa_preload.py`. In a fresh **Combat focused** setup, verify the mission schedule, mode and nonempty module pairs for each game, then repeat setup and compare the inventory. Check the first arena load for compilation. A launcher can report ready after falling back to live builds.
 
 Edit the common HD minification shader in `unity/Bridge/world-mip.inc`. Run `python3 unity/shader.py` followed by `python3 unity/index.py` before staging. Compare 4:3 and 16:9 combat on each disc, with Vulkan and OpenGL. Check AP, energy, radar contacts and weapons against the sides, and check moving lock text and compass position separately. Inspect title and menu text before loading a save. Check Project Phantasma’s directional radar glyphs in A.C. Test. A passing boot or an unchanged execution manifest alone cannot verify combat.
 
@@ -49,9 +57,11 @@ The [Unity releases](https://github.com/NeonLightning/AC1Recomp-Unity/releases) 
 
 Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The Windows ZIP, Linux tarball and AppImage include offline build tools for all three titles. The tarball launcher and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
 
-RecompLauncher installs the bundled mods during setup. The **Bundled mods** settings pass optional launch arguments. The runtime applies them through its package manager. Use **Open Mods Folder** for local packages under `mods/packages`. The native RecompLauncher Mods tab requires a compatible Thunderstore or GameBanana listing.
+RecompLauncher groups built-in settings by function. The folder loader reads `mods/installed/<download name>/manifest.toml`. The native installer can also use `mods/installed/<package-id>/<version>/manifest.toml`. **Open Mods Folder** opens `mods/installed/`. The hub and each title launcher expose the editor under **Game → Local Mods**. **Settings → Mods → Local Mods menu → Show before Play** opens the editor for the selected title. The editor and runtime reserve the bundled package IDs. With the same local ID, a pinned version wins. Otherwise they use the newest version. Local packages can provide data and use [supported manifest operations](../psxrecomp/psxmod.md#choose-the-right-kind-of-mod). They cannot register new native callbacks. See [managed setup](../docs/setup.md#recomplauncher) and the [HUD and model mod formats](../docs/modding.md).
 
-RecompLauncher sets `RECOMPLAUNCHER_DATA` to the installation’s `recompdata` folder. The three games share `settings.toml`, `saves/` (memory cards and save states) and `mods/`. Look in `logs/setup.log` for build details. Disc copies and generated code live in `games/<title>/`. Build intermediates go in `cache/build/`; AppImage setup keeps its unpacked toolchain cache in `cache/ACRecomp/`. Back up `saves/` separately. Existing supported savestates remain backward compatible; narrowly scoped header migration runs on a memory copy and normal BIOS, title and resume-PC checks still apply. Memory cards retain the standard raw PlayStation format and are not rewritten during migration.
+Run `python3 -B scripts/test_player_models.py --sanitize` from the source tree with a C++17 compiler. It checks the sample packages, rigid GLB profile, actor selection, chassis layouts, effects, slot conflicts and draw lifecycle using synthetic input. For a visual check on a player built from your disc, `AC1_MODEL_TRACE=1` logs draws and fallbacks in `runtime/logs/unity-game.log`. Inspect the screen during movement and firing as well. Opponent models, floor shadows, garage views and Link VS keep their original appearance.
+
+RecompLauncher sets `RECOMPLAUNCHER_DATA` to the installation’s `recompdata/` folder. The games share `saves/`, `mods/`, `replacements/` and `runtime/`. Setup writes `runtime/logs/setup.log`, `runtime/games/<title>/` and `runtime/cache/build/`. Settings live in `runtime/settings.toml`, `runtime/launcher.ini` and `runtime/features/state.toml`. Back up `saves/` separately. Supported older states are checked against the BIOS, title and resume PC. Their headers are adapted in memory. Shared memory cards keep the raw PlayStation format.
 
 The AppImage embeds `recomplauncher.json` at its root and runs from `AppRun`. RecompLauncher unpacks it into a plain game folder (`APPIMAGE` is unset). `start.program` and `prepare.program` name the AppImage entry first; the launcher rebinds it to the installed `AppRun`. The Windows ZIP and Linux tarball name `ArmoredCoreLauncher.exe` and `ArmoredCoreLauncher` after it.
 
@@ -67,7 +77,7 @@ intact.
 The AppImage keeps its mounted files read-only, as the AppImage format requires.
 Generated overlay caches and capture history belong to the current user under
 `${XDG_CACHE_HOME:-~/.cache}/ACRecomp/overlays/`; RecompLauncher uses its own
-`cache/ACRecomp/overlays/`. These directories persist across AppImage project
+`runtime/cache/ACRecomp/overlays/`. These directories persist across AppImage project
 versions and contain no discs, saves or settings. Each title has a separate
 cache, namespaced by compiler, architecture, codegen/config hashes and runtime
 flavor. Toggling PGXP in-game does not invalidate it; separate PGXP and non-PGXP
@@ -263,9 +273,9 @@ RecompLauncher writes the shared `settings.toml`. The following values apply to 
 
 Mouse action IDs are 0 Disabled, 1 Move forward, 2 Move backward, 3 Turn left, 4 Turn right, 5 Change weapon, 6 Boost, 7 Fire, 8 Energy blade, 9 Strafe left, 10 Look up, 11 Strafe right, 12 Look down and 13 Target Assist. Target Assist must be enabled separately. Mouse mode is optional and the pointer is available outside single-player combat. With `controller.mouse_aim` enabled, the in-game **Input** menu also shows **Mouse aim sensitivity (%)** in steps of 5. Accepted changes save to `[controller] mouse_aim_sensitivity` in `settings.toml`.
 
-For [original movies](../docs/video.md#original-movie-scaling), Unity receives the decoded image, dimensions and selected filter together on Vulkan and OpenGL. In the enabled `image-filtering` feature in `mods/state.toml`, set `smoothing = "smooth"` and choose `fmv_filtering` from `nearest`, `bilinear`, `sharp` or `bicubic`. The in-game Movies menu overrides the mode for the session. The Unity player log reports the decoded dimensions and filter number (0–3 in that order). Verify the active backend in `logs/unity-game.log` and look for `AC1 Unity FMV` in `logs/unity-player.log`.
+For [original movies](../docs/video.md#original-movie-scaling), Unity receives the decoded image, dimensions and selected filter together on Vulkan and OpenGL. In the enabled `image-filtering` feature in `runtime/features/state.toml`, set `smoothing = "smooth"` and choose `fmv_filtering` from `nearest`, `bilinear`, `sharp` or `bicubic`. The in-game Movies menu overrides the mode for the session. The Unity player log reports the decoded dimensions and filter number (0–3 in that order). Verify the active backend in `logs/unity-game.log` and look for `AC1 Unity FMV` in `logs/unity-player.log`.
 
-Use the launcher’s shared mod controls for PGXP Precision, Image Filtering, Enhanced Audio and Rewind. They read and write `mods/state.toml`. The launcher migrates older enabled preferences and removes deprecated conflicting keys on save. Fast boot and HLE BIOS choices use the top-level `settings_format = 2`. Fresh preview profiles enable Lock to 30 FPS. The hub and title launchers share launcher.ini. RecompLauncher exposes --lock-30fps=on or --lock-30fps=off under Display. Direct play accepts AC1_LOCK_30FPS=1 or 0. A session change takes priority. The cap temporarily suppresses Unity frame blending and dynamic frame skipping without clearing either preference.
+Set PGXP and filtering in **Video**, enhanced audio in **Audio** and rewind in **System**. They read and write `runtime/features/state.toml`. The launcher migrates older enabled preferences and removes deprecated conflicting keys on save. Fast boot and HLE BIOS choices use the top-level `settings_format = 2`. Fresh preview profiles enable Lock to 30 FPS. The hub and title launchers share launcher.ini. RecompLauncher exposes --lock-30fps=on or --lock-30fps=off under Display. Direct play accepts AC1_LOCK_30FPS=1 or 0. A session change takes priority. The cap temporarily suppresses Unity frame blending and dynamic frame skipping without clearing either preference.
 
 ---
 
@@ -349,7 +359,7 @@ The static `ac-music` target uses [miniaudio 0.11.23](https://github.com/mackron
 
 ### Live Undub
 
-The standalone launcher stores a per-title switch in `launcher.ini`. Import runs `scripts/undub.py PATCH DESTINATION` using bundled Python. It accepts only four pinned v1.1-beta Xdelta files and indexes VCDIFF instructions without reading the original image. Each local `mods/undub/*.acu` contains a little-endian ACU1 header, target length, span count, pairs of target starts and source offsets, then literal bytes. Bit 31 selects literal offsets. Keep these files private.
+The standalone launcher stores a per-title switch in `launcher.ini`. Import runs `scripts/undub.py PATCH DESTINATION` using bundled Python. It accepts only four pinned v1.1-beta Xdelta files and indexes VCDIFF instructions without reading the original image. Each local `runtime/undub/*.acu` contains a little-endian ACU1 header, target length, span count, pairs of target starts and source offsets, then literal bytes. Bit 31 selects literal offsets. Keep these files private.
 
 On launch, `AC1_UNDUB` points the single-player drive to this directory. Each mount checks the original sector count and SHA-256 of the first 128 sectors, then verifies the entire index against a pinned digest. This supplements full setup verification. Incompatible, prepatched or missing inputs leave the mounted image unchanged. Look for `Undub active` or `Undub skipped` in the log. Restart after toggling. For regression testing, link `scripts/test_undub.cpp` with the runtime ISO reader, cue sheet, SHA-256 and libchdr. Set `AC1_UNDUB` and pass the clean image followed by an independently patched raw BIN to compare every sector.
 
@@ -361,7 +371,7 @@ For a v1.0 regression check, pass the clean original and an independently patche
 
 Wine 11.23 can hang in a MountPointManager request when its bundled Python opens python313.zip on ntfs3. On that filesystem Launcher-Wine.sh disables mountmgr.sys for the dedicated prefix at launch. The script leaves custom prefixes and explicit overrides alone. Native Windows needs no wrapper.
 
-The index format is identical on Linux and Windows. If Wine stalls starting its embedded Python, use native Linux Python from the project root with `python3 scripts/undub.py "/path/to/patch.xdelta" build/windows/mods/undub`. In a Windows setup package use `runtime/mods/undub` under the extracted directory. The launcher lists imported discs automatically.
+The index format is identical on Linux and Windows. If Wine stalls starting its embedded Python, use native Linux Python from the project root with `python3 scripts/undub.py "/path/to/patch.xdelta" build/windows/undub`. In a Windows setup package use `runtime/undub` under the extracted directory. The launcher lists imported discs automatically.
 
 ### XA voice playback
 
@@ -508,11 +518,12 @@ scripts/test_cleanroom_build.sh dist/armored-core-recomp-$(cat VERSION)-linux-x6
 Standalone release game data lives below
 `${XDG_CONFIG_HOME:-~/.config}/ACRecomp/project-<version>-<build-id>/source`:
 
-- `games/<title>/generated/` — locally generated recompilation C
-- `games/<title>/disc/` — selected/copied disc inputs
-- `games/<title>/settings.toml` — per-title launcher settings
-- `settings.toml`, `config.ini`, `keybinds.ini`, `input.ini` — active runtime settings
-- `saves/`, `cache/`, and `build-release/` — saves, overlays, and rebuilt binaries
+- `runtime/games/<title>/generated/` — locally generated recompilation C
+- `runtime/games/<title>/disc/` — selected or copied disc inputs
+- `runtime/games/<title>/settings.toml` — per-title launcher settings
+- `runtime/settings.toml`, `runtime/config.ini`, `runtime/keybinds.ini`, `runtime/input.ini` — active settings
+- `runtime/cache/`, `runtime/build-release/` — local cache and rebuilt binaries
+- `saves/`, `mods/`, `replacements/` — player data, local add-ons and replacement media
 
 Old AppImage sidecar/settings data outside this tree is intentionally ignored.
 The AppImage downloads the pinned packaging tools during creation and caches
@@ -523,17 +534,17 @@ OpenBIOS image and license are included; a retail PS1 BIOS dump is not included.
 
 ## Launcher Configuration
 
-Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls** and **System** manage playback, input and saves. See the [player guide](../README.md#configuring-mods) for graphics options and the [in-game menu](../docs/controls.md#in-game-menu) for changes during play.
+Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls**, **Cheats** and **System** manage presentation, input and gameplay. See the [player guide](../README.md#launcher-settings) for graphics options and the [in-game menu](../docs/controls.md#in-game-menu) for changes during play.
 
 In each title's launcher, **System → Invalidate Build Cache** deletes generated game C and compiled overlay caches, then starts **Generate & rebuild** when the disc and build tools are ready. The main launcher's **System** tab offers the same action for the selected title and opens that title's setup. This applies to Armored Core, Project Phantasma and Master of Arena. Disc images, saves, settings and the portable compiler are preserved.
 
 **Vulkan** is recommended. Unity presents bezel artwork with both Vulkan and OpenGL. See the [artwork guide](../UI_ASSETS.md#bezel-artwork) for supported image formats and presets.
 
-In **Mods**, the checkbox enables a feature and the name opens its options. The **Cheats** entry is specific to the selected game and stored in `launcher.ini`. **Video** and **Mods** edit the same resolution and CRT settings. Hover over a control for help. Use **Sync settings to games** to save changes before launching. **Link VS** also saves the selected mods before starting a session.
+Use **Cheats** to choose effects for the selected game. **Controls → Scheme** applies Target Assist across titles. Both disable achievement unlocks for the session. The main launcher and individual launchers save the same settings.
 
-Source builds store mod selections in `build/linux/mods/state.toml` or `build/windows/mods/state.toml`. Extracted setup packages use `runtime/build-release/mods/state.toml`. If you move an installation, select any artwork or texture folders again to update their paths.
+Development builds store feature selections in `build/linux/features/state.toml` or `build/windows/features/state.toml`. Extracted packages use `runtime/features/state.toml` beside `runtime/features/bundled/`. If you move an installation, reselect any custom artwork or texture paths.
 
-## Testing the cheats mod
+## Testing cheats
 
 The standalone launcher passes the selected game's flags to its single-player process. The runtime checks the title and mounted US disc serial and skips achievement sign-in when a cheat is active. Target Assist also suspends achievements for the session, independently of the cheat master switch. A checked master switch with no effects selected leaves achievements available when Target Assist is off.
 

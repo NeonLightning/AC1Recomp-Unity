@@ -25,9 +25,9 @@ class PreviewSlot(unittest.TestCase):
         self.payload = self.home / 'read only' / 'project'
         self.slot = self.root / 'project-preview'
         for game in preview.GAMES:
-            (self.payload / 'games' / game).mkdir(parents=True)
-        (self.payload / 'CMakeLists.txt').write_text('fixture')
-        (self.payload / 'setup-files.json').write_text('{}')
+            (self.payload / 'runtime/games' / game).mkdir(parents=True)
+        (self.payload / 'runtime/CMakeLists.txt').write_text('fixture')
+        (self.payload / 'runtime/setup-files.json').write_text('{}')
         (self.payload / 'ArmoredCoreLauncher').write_text('fixture')
         (self.payload / 'ArmoredCoreLauncher').chmod(0o755)
 
@@ -41,26 +41,26 @@ class PreviewSlot(unittest.TestCase):
         old.mkdir(parents=True)
         (old / 'unrelated').write_text('stable')
         path = self.open_then_close(self.A)
-        for filename in ('build-release/AC1', 'games/project-phantasma/generated/f.c',
-                         'cache/temporary', 'settings.toml', 'games/armored-core/disc/SCUS_941.82'):
+        for filename in ('runtime/build-release/AC1', 'runtime/games/project-phantasma/generated/f.c',
+                         'runtime/cache/temporary', 'runtime/settings.toml', 'runtime/games/armored-core/disc/SCUS_941.82'):
             f = path / filename
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text('clear me')
-        keep = ['saves/card1.mcd', 'saves/slot0.pst', 'mods/undub/patch.acu',
-                'mods/project-phantasma/replacement/test', 'mods/master-of-arena/dump/test',
-                'games/armored-core/disc/game.cue', 'games/armored-core/disc/two tracks/Track 02.BIN']
+        keep = ['saves/card1.mcd', 'saves/slot0.pst', 'runtime/undub/patch.acu',
+                'replacements/project-phantasma/textures/test', 'replacements/master-of-arena/dump/test', 'mods/installed/test',
+                'runtime/games/armored-core/disc/game.cue', 'runtime/games/armored-core/disc/two tracks/Track 02.BIN']
         for name in keep:
             f = path / name
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(name)
         self.assertEqual(path, self.open_then_close(self.A))
-        self.assertTrue((path / 'build-release/AC1').is_file())
+        self.assertTrue((path / 'runtime/build-release/AC1').is_file())
         self.assertEqual(path, self.open_then_close(self.B))
-        self.assertFalse((path / 'build-release').exists())
-        self.assertFalse((path / 'cache/temporary').exists())
-        self.assertFalse((path / 'settings.toml').exists())
-        self.assertFalse((path / 'games/project-phantasma/generated').exists())
-        self.assertFalse((path / 'games/armored-core/disc/SCUS_941.82').exists())
+        self.assertFalse((path / 'runtime/build-release').exists())
+        self.assertFalse((path / 'runtime/cache/temporary').exists())
+        self.assertFalse((path / 'runtime/settings.toml').exists())
+        self.assertFalse((path / 'runtime/games/project-phantasma/generated').exists())
+        self.assertFalse((path / 'runtime/games/armored-core/disc/SCUS_941.82').exists())
         for name in keep:
             self.assertEqual((path / name).read_text(), name)
         self.assertEqual((old / 'unrelated').read_text(), 'stable')
@@ -102,7 +102,7 @@ class PreviewSlot(unittest.TestCase):
         outside = self.home / 'user'
         outside.mkdir()
         (outside / 'keep').write_text('mine')
-        (path / 'cache/link').symlink_to(outside, target_is_directory=True)
+        (path / 'runtime/cache/link').symlink_to(outside, target_is_directory=True)
         self.open_then_close(self.B)
         self.assertEqual((outside / 'keep').read_text(), 'mine')
         (self.slot / 'incoming').symlink_to(outside, target_is_directory=True)

@@ -8,6 +8,14 @@ run=$extras/AppRun
 # only the indexed project copy, with its own matching execution receipt.
 test -x "$extras"/usr/share/*/project/AC1
 rm -- "$extras/usr/bin/AC1" "$extras/usr/bin/AC1.execution.json"
+# The temporary host also had a catalog. Ship only the indexed runtime copy.
+payloads=("$extras"/usr/share/*/project)
+[[ ${#payloads[@]} == 1 ]]
+payload=${payloads[0]%/project}
+test -d "$payload/project/runtime/features/bundled"
+diff -qr "$payload/features/bundled" "$payload/project/runtime/features/bundled"
+rm -r -- "$payload/features/bundled"
+rmdir "$payload/features"
 
 version=${RELEASE_VERSION:-$(cat "$here/../../VERSION")}
 id=io.github.neonlightning.ac1recomp

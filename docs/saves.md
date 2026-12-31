@@ -10,7 +10,7 @@ In each standalone launcher check **System → Memory card folder**. A custom se
 
 | Installation | Save folder |
 | --- | --- |
-| Extracted ZIP or tarball | `runtime/saves/` under the extracted folder |
+| Extracted ZIP or tarball | `saves/` beside the launcher in 0.4.2, or `runtime/saves/` in the original 0.4.1 release |
 | RecompLauncher | `recompdata/saves/` under its installation |
 | Standalone AppImage | `~/.config/ACRecomp/project-<version>-<build>/source/saves/` |
 | Standalone AppImage with reusable preview storage | `~/.config/ACRecomp/preview-data/saves/` |
@@ -26,5 +26,7 @@ On Linux, use `$XDG_CONFIG_HOME` in place of `~/.config` when set. A versioned A
 5. Check your progress. Use **Save state** in a different slot to keep the imported copy intact. **F7** opens the state menu.
 
 The optional `.pst.ra` file restores in-progress [achievement](cheats.md#retroachievements) counters when the game and the state’s modification time match. A missing or mismatched file resets those counters.
+
+Cosmetic models come from the enabled mods when a scene redraws. A state thumbnail may still show the appearance you had when you saved. Changing a model doesn't change which parts you own or have equipped.
 
 Compatible legacy states are converted in memory. The player still checks the game, BIOS and state format. If it refuses a state, restore the original settings or use the older player to save to a memory card. Use a card when changing the disc layout or switching between English and Japanese voices. Copy only your save files to keep the new installation’s settings and build files.
