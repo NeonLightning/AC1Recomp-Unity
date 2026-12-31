@@ -20,7 +20,9 @@ static const uint32_t linux_id[] = {0xceb7a4dau, 0xb79a1726u, 0x81739d13u};
 static const uint32_t win_id[] = {0xc2905d0bu, 0x53e540a1u, 0x53e540a1u};
 static const uint32_t linux_model[] = {0x01fd9acdu, 0x9e7fbbcau, 0xa887647au};
 static const uint32_t win_model[] = {0x41c1fd7bu, 0xb6b393b8u, 0xb6b393b8u};
-static const uint32_t emitter = 0x6fd56f02u;
+static const uint32_t original_emitter = 0x6fd56f02u;
+static const uint32_t preload_emitter = 0xb6d419d7u;
+static uint32_t emitter = 0x6fd56f02u;
 
 static void verify(unsigned i, uint32_t *input, unsigned receiver, int expected) {
     unsigned char saved[40], scratch[40];
@@ -81,6 +83,31 @@ int main(void) {
         data[2] ^= 1u;
         data[8] = win_id[i];
         verify(i, data, model, pgxp);
+        /* Cross the compiler boundary only with the reviewed, title-bound
+         * guest layout and either matching or reviewed peer player. */
+        emitter = preload_emitter;
+        data[4] = original_emitter;
+        const uint32_t migrated[] = {model, peer, linux_id[i], win_id[i]};
+        for (unsigned k = 0; k < sizeof(migrated) / sizeof(migrated[0]); ++k) {
+            data[8] = migrated[k];
+            verify(i, data, model, pgxp);
+            for (unsigned j = 0; j < 9; ++j) {
+                data[j] ^= 1u;
+                verify(i, data, model, 0);
+                data[j] ^= 1u;
+            }
+            data[5] = 39u;
+            verify(i, data, model, 0);
+            data[5] = 0x20027u;
+        }
+        data[8] = 0x97d77087u;
+        verify(i, data, model, 0);
+        data[4] = preload_emitter;
+        data[8] = peer;
+        verify(i, data, model, pgxp);
+        emitter = original_emitter;
+        verify(i, data, model, 0); /* No implicit downgrade. */
+        data[4] = original_emitter;
         data[8] = model;
         verify(i, data, local, 0); /* No downgrade to old builds. */
         verify(i, data, model, 0); /* Already native. */

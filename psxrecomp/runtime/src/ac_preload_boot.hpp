@@ -13,6 +13,23 @@
 #endif
 
 namespace AcPreload {
+#ifdef _WIN32
+inline constexpr char moduleExtension[] = ".dll";
+#else
+inline constexpr char moduleExtension[] = ".so";
+#endif
+
+// Native filesystem paths stay wide on Windows. The runtime's narrow C
+// interfaces take UTF-8, including the file hash and overlay loader.
+inline std::string pathBytes(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const auto bytes = path.u8string();
+    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+#else
+    return path.string();
+#endif
+}
+
 // Setup wrote this receipt only after checking every selected module. Verify
 // the eleven opening pairs again in the active cache. This is a scheduling
 // hint for one identical capture, never permission to load or run code.
@@ -40,9 +57,9 @@ uint64_t prepared_intro(const std::filesystem::path& folder, FileHash sha256) {
         const auto parent = i == 0 ? folder / "seg-kuseg" : folder;
         if (!fs::is_directory(fs::symlink_status(parent, ec)) || ec) return 0;
         for (unsigned part = 0; part < 2; ++part) {
-            const auto path = parent / (key + (part ? ".ranges" : ".so"));
+            const auto path = parent / (key + (part ? ".ranges" : moduleExtension));
             char digest[65] = {};
-            if (!regular(path) || !sha256(path.string().c_str(), digest) ||
+            if (!regular(path) || !sha256(pathBytes(path).c_str(), digest) ||
                 line.compare(part ? 83 : 18, 64, digest)) return 0;
         }
     }
@@ -90,7 +107,7 @@ struct MissionTable {
         std::error_code ec;
         char digest[65]={};
         if (!fs::is_regular_file(fs::symlink_status(list,ec)) || ec ||
-            fs::file_size(list,ec)!=216 || ec || !sha256(list.string().c_str(),digest) ||
+            fs::file_size(list,ec)!=216 || ec || !sha256(pathBytes(list).c_str(),digest) ||
             std::string(digest)!="f229c209b24cb53f52dfae673a1c67e4b305954644b27229a63d01c4c67d8b7b") return false;
         std::ifstream in(list,std::ios::binary);
         std::vector<std::string> keys;
@@ -123,7 +140,7 @@ struct MissionTable {
         char digest[65]={};
         if (path.empty() || !path.is_absolute() || fs::canonical(path,ec)!=path || ec ||
             !fs::is_regular_file(fs::symlink_status(file,ec)) || ec ||
-            fs::file_size(file,ec)>65536 || ec || !sha256(file.string().c_str(),digest)) return false;
+            fs::file_size(file,ec)>65536 || ec || !sha256(pathBytes(file).c_str(),digest)) return false;
         // Keep accepting the previously shipped v3 list until the user
         // refreshes setup. Both generations are pinned independently.
         const bool previousList=std::string(digest)=="e3bd316fd5ce588c7778b4c4a98074b6c54080b106ad5e1ab314ba6609cd08b4";
@@ -202,7 +219,7 @@ struct MissionTable {
         unsigned count=0;
         for (const auto& key:files[request]) {
             if (!priority.includes(request,key)) continue;
-            if (!regularBytes(folder/(key+".so")) || !regularBytes(folder/(key+".ranges"))) ++count;
+            if (!regularBytes(folder/(key+moduleExtension)) || !regularBytes(folder/(key+".ranges"))) ++count;
         }
         return count;
     }

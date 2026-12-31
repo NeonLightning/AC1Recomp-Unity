@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 SERIAL = "SLUS-01030"
 STEM = "moa-missions-v1"
@@ -34,7 +35,11 @@ MANIFEST = "650ade8b06d89849a8b492cf6d2125390b822a4077afe2b2661f39f73b2f5f6b"
 # execution identity with its own full manifest, even with the same compiler.
 MODEL_EXECUTION = "a887647a4ae05b76ee2cea37ae08aa4416b26a1efe06d7e4897ed7632cf78f14"
 MODEL_MANIFEST = "68c56ace8a2ba7b24e9fe08edf1b5c8b706627ee1c649107beae17e5a4902b5e"
-CACHE_TAG = "cg18_6fd56f02_gcc15c8ed0_f2"
+# Windows uses its own execution contract. Verify both the identity and
+# the full canonical manifest before a setup or live job can use this plan.
+WINDOWS_EXECUTION = "b6b393b82e4a6a170cde752983c97a863cb15038cabce51f9f59e123b06aaa9f"
+WINDOWS_MANIFEST = "b0bd55080aa9530a41a6f737bd7784dc47df3f0344e2d25d0ab1b06cf05bee31"
+CACHE_TAG = "cg18_b6d419d7_gcc15c8ed0_f2"
 MAPS = (10, 12, 14, 15, 17, 18, 19, 21, 23, 26, 27, 29)
 REQUESTS = frozenset(range(33))
 KEY = re.compile(r"[0-9A-F]{8}_[0-9A-F]{8}")
@@ -48,12 +53,15 @@ def require(condition, detail):
 def verify_player(manifest, folder, flavor, cps):
     require(manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= 65536,
             "Missing Master of Arena execution manifest")
+    require(sys.platform.startswith("linux") or sys.platform == "win32", "Unsupported player platform")
+    arch = "win-x64" if sys.platform == "win32" else "linux-x64"
     data = json.loads(manifest.read_bytes())
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
-    reviewed = ((EXECUTION, MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST))
+    reviewed = (((WINDOWS_EXECUTION, WINDOWS_MANIFEST),) if sys.platform == "win32" else
+                ((EXECUTION, MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST)))
     require(isinstance(data, dict) and data.get("schema") == 1 and data.get("profile") == "ENHANCED"
             and (data.get("identity"), hashlib.sha256(canonical).hexdigest()) in reviewed
-            and flavor == 2 and cps and folder.parts[-4:] == (SERIAL, "gcc", "linux-x64", CACHE_TAG),
+            and flavor == 2 and cps and folder.parts[-4:] == (SERIAL, "gcc", arch, CACHE_TAG),
             "No verified Master of Arena plan for this player and compiler")
 
 

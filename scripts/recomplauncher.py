@@ -101,15 +101,18 @@ def disc_hashes(prep, slot):
 def refresh_mission_mode(data, title, meta, mode):
     # A new policy is a cache operation. Keep the generated game and
     # discard no pre-existing modules. Ordinary repeat setup stays cheap.
-    if (not mode or title not in ('armored-core', 'project-phantasma', 'master-of-arena') or not sys.platform.startswith('linux')
+    if (not mode or title not in ('armored-core', 'project-phantasma', 'master-of-arena') or not (sys.platform.startswith('linux') or sys.platform == 'win32')
             or os.environ.get('AC1_PRECACHE') == '0'):
         return
     backend = os.getenv('PSX_OVERLAY_BACKEND') or meta.get('runtime', {}).get('overlay_backend', 'auto')
     helper = data / 'scripts/precompile_cache.py'
     if str(backend).lower() not in ('auto', 'gcc', '') or not helper.is_file():
         return
+    # Repeat setup without a mode returns above. Explicitly choosing Combat
+    # focused on Windows also upgrades an already generated on-demand player.
+    setup = ('--setup-dir', data) if sys.platform == 'win32' and mode == 'combat' else ()
     run(helper, '--project-root', data, '--runtime-dir', data,
-        '--game', title, '--scope', 'mapped', '--mode', mode)
+        '--game', title, '--scope', 'mapped', '--mode', mode, *setup)
 
 
 def prepare(data, title, sources, version, cache_mode=None):
@@ -217,7 +220,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--prepare', action='store_true')
     parser.add_argument('--mission-cache', choices=('combat','quick','load','full'),
-                        help='Linux AC1 US 1.0 missions, US 1.1 pilot test, Project Phantasma and Master of Arena combat. New setups default to combat. Existing builds keep their policy unless you specify one.')
+                        help='AC1 US 1.0 missions, US 1.1 pilot test, Project Phantasma and Master of Arena combat. New setups default to combat. Existing builds keep their policy unless you specify one.')
     parser.add_argument('--title', choices=TITLES)
     parser.add_argument('--disc', type=int, choices=(1, 2))
     parser.add_argument('--save-loading', choices=('on', 'off'))

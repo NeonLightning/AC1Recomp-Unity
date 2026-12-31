@@ -3520,6 +3520,7 @@ def print_generated_c_audit(load_addr: int, size: int, crc32: int,
 # load_dispatch_preamble(); patch_generated_c() reads this global.
 DISPATCH_PREAMBLE = None
 _runtime_jobs = 1
+_mapped_windows_build = False
 _runtime_clang = None
 PREAMBLE_INC_NAME = "overlay_dispatch_preamble.c.inc"
 
@@ -6339,9 +6340,10 @@ def _compile_dll_direct(c_path: str, out_dll: str, include_dirs: list[str],
             message = (exc.stderr or exc.stdout or b'').decode(errors='replace')
             print(f'  SPLIT OVERLAY COMPILE ERROR (exit {exc.returncode}):\n{message}')
             return False
-    # The runtime serializes publication by region. Parallelize within
-    # large Linux shards without changing candidate admission or pair IDs.
-    if object_cache is None and sys.platform.startswith('linux') and _runtime_jobs > 1:
+    # Parallelize independent units only. One owner still links and
+    # publishes each verified pair. Windows opts in for mapped builds.
+    if object_cache is None and _runtime_jobs > 1 and (sys.platform.startswith('linux') or
+            (sys.platform=='win32' and _mapped_windows_build)):
         try:
             from aot_compiler_cache import compile_runtime_overlay
             local_flags = flags
@@ -8087,8 +8089,8 @@ def main():
     if args.prewarm_primaries and (args.prewarm_list is None or args.prewarm_extend):
         ap.error('--prewarm-primaries requires --prewarm-list without --prewarm-extend')
     if args.prewarm_extend and (args.prewarm_list is None or args.compiler!='gcc' or
-                                not sys.platform.startswith('linux')):
-        ap.error('--prewarm-extend requires a pinned Linux compiler selection')
+                                not (sys.platform.startswith('linux') or sys.platform=='win32')):
+        ap.error('--prewarm-extend requires a pinned Linux or Windows compiler selection')
     args.prewarm_targets = None
     if args.prewarm_list is not None:
         if (args.force or args.static or args.force_interior or args.only_region or
@@ -8214,7 +8216,9 @@ def main():
 
     # Load the shard link-contract preamble from runtime/include up front (hard
     # error if absent). Threads/fragments read the module global thereafter.
-    global _runtime_jobs, _runtime_clang
+    global _runtime_jobs, _runtime_clang, _mapped_windows_build
+    _mapped_windows_build = (sys.platform=='win32' and args.prewarm_list is not None
+                             and args.compiler=='gcc' and cache_arch_abi()=='win-x64')
     _runtime_jobs = 1 if args.static else args.jobs
     load_dispatch_preamble(args.runtime_include)
 

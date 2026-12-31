@@ -46,11 +46,15 @@ struct UnityImages {
             // consuming the next slot even when the last check failed.
             if (chunk && SDL_GetTicks()!=start) break;
             const auto& key=keys[next++];
-            const auto binary=table.folder/(key+".so");
+            const auto binary=table.folder/(key+AcPreload::moduleExtension);
             const auto size=table.regularBytes(binary);
             if (!size || size>limit-bytes || !table.regularBytes(table.folder/(key+".ranges"))) continue;
             const auto beforeOpen=SDL_GetTicks();
+#ifdef _WIN32
+            auto* image=overlay_loader_prepare_published(AcPreload::pathBytes(binary).c_str());
+#else
             auto* image=overlay_loader_prepare_published(binary.c_str());
+#endif
             opening+=SDL_GetTicks()-beforeOpen;
             ++attempts;
             if (image) {
@@ -132,8 +136,11 @@ struct UnityMissions {
             }
         }
         if (pending!=idle && !autocompile_busy()) {
-            if (autocompile_request_mission(python.c_str(),helper.c_str(),project.c_str(),
-                                            runtime.c_str(),pending,!table.priority.empty(),table.revision)) running=pending;
+            if (autocompile_request_mission(AcPreload::pathBytes(python).c_str(),
+                                            AcPreload::pathBytes(helper).c_str(),
+                                            AcPreload::pathBytes(project).c_str(),
+                                            AcPreload::pathBytes(runtime).c_str(),
+                                            pending,!table.priority.empty(),table.revision)) running=pending;
             else std::fprintf(stderr,"[Loading] request %u using runtime fallback\n",pending);
             pending=idle;
         }
@@ -145,7 +152,12 @@ struct UnityMissions {
         }
     }
     bool outstanding() const {
+#ifdef _WIN32
+        // AC_DONE can still have publications waiting on this thread.
+        return pending!=idle || (running!=idle && current==running && autocompile_busy());
+#else
         return pending!=idle || (running!=idle && current==running && autocompile_running());
+#endif
     }
     uint64_t progress(uint64_t word) const {
         if (!word || !planned || !outstanding()) return 0;
@@ -218,7 +230,14 @@ template<class Hash> static void unity_prepare_missions(const std::filesystem::p
         job={};
         try {
             std::error_code ec;
-            auto helper=root/"scripts/precompile_cache.py";
+#ifdef _WIN32
+            // CreateProcessW uses the configured toolchain working directory.
+            // Resolve all four arguments here, before that directory changes.
+            if (root.empty() || tools.empty() || python.empty()) return;
+            const auto helper=fs::absolute(root)/"scripts/precompile_cache.py";
+#else
+            const auto helper=root/"scripts/precompile_cache.py";
+#endif
             if (!fs::is_regular_file(fs::symlink_status(helper,ec)) || ec ||
                 !job.table.load(ac_preload_cache.folder,sha256,pilot,title)) return;
             const auto mode=unity_cache_policy(job.table.folder,pilot,title);
@@ -228,10 +247,16 @@ template<class Hash> static void unity_prepare_missions(const std::filesystem::p
                 if (!job.buildOnLoad)
                     std::fprintf(stderr,"[Loading] combat list unavailable, reusing existing code\n");
             }
+#ifdef _WIN32
+            job.python=fs::absolute(python);
+            job.project=fs::absolute(root);
+            job.runtime=fs::absolute(tools).parent_path();
+#else
             job.python=python;
             job.project=root;
-            job.helper=helper;
             job.runtime=tools.parent_path();
+#endif
+            job.helper=helper;
         } catch (...) { job={}; }
     };
     bind(unity_missions,false);
@@ -349,11 +374,18 @@ static void unity_mission_entry() {
         // Do not start additional work or wait for a disconnected Unity
         // surface. Leave cancellation and save flushing to normal shutdown.
         if (ac_close_pending(ac_io)) { abort=true; break; }
+#ifdef _WIN32
+        // Windows has no shared closing word. Drain one ready publication
+        // while the compiler is running too, or a full FIFO can stall it.
+        if (SDL_HasEvent(SDL_EVENT_QUIT)) { abort=true; break; }
+        if (autocompile_busy()) autocompile_poll_main();
+#else
         // Linux publication is additive. Only the owner thread may join
         // a finished compiler and make its new cache index visible.
         if (autocompile_busy() && !autocompile_running()) autocompile_poll_main();
+#endif
         word=unity_loading_sample();
-        if (!word || (word>>32)!=serial) break;
+        if (!word || (word>>32)!=serial) { fallback="superseded"; break; }
         unity_prepare_images(word);
         const bool building = (word & (1ull<<31)) != 0 || unity_missions.outstanding();
         // A failed background read already fell back to the mounted disc.
@@ -439,11 +471,16 @@ static void unity_mission_entry() {
     if (images.serial==serial && images.held)
         std::fprintf(stderr,"[Loading] visit %u prepared %u images from %u checks in %llu ms\n",
                      serial,images.held,images.next,(unsigned long long)images.elapsed);
-    AcPreload::finishLoading();
-    __atomic_store_n(&ac_io->modules,0,__ATOMIC_RELEASE);
-    __atomic_store_n(&ac_io->loading,0,__ATOMIC_RELEASE);
+    // Sampling a different visit has already published its own counts.
+    // Do not finish its reader or wait for an obsolete acknowledgement.
+    const bool sameVisit=(word>>32)==serial && (AcPreload::loadingStatus()>>32)==serial;
+    if (sameVisit) {
+        AcPreload::finishLoading();
+        __atomic_store_n(&ac_io->modules,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&ac_io->loading,0,__ATOMIC_RELEASE);
+    }
     const auto closed = SDL_GetTicks();
-    while (!abort && showing()) {
+    while (sameVisit && !abort && showing()) {
         if (SDL_GetTicks()-closed>=250u) { fallback="display"; break; }
         idle();
     }

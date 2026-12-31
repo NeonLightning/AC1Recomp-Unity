@@ -33,11 +33,11 @@ For an optional brighter armor preview, repeat `--lift-armor filename.png` for i
 
 Run `python3 scripts/test_ac_world_hud.py` and `python3 scripts/test_unity_state_compat.py` after changes to GPU submission. Review the generated execution manifests for every prepared title. The shared machine contract must match before adding a destination in `unity/prepare.py`. With the directional radar fix the execution IDs are `53e540a1` with native calls and `20e1e9b5` with the alternate call configuration. They accept the earlier HUD test profiles `0853d203` and `d0cb6da5`. Existing offline v11 slots migrate in memory. Raw memory cards are unchanged.
 
-The mission compiler now has CMake source identity `6fd56f02`. The primary-only search changes the offline compiler policy. Keep `d88a7120` and earlier native caches separate. A new setup builds modules under its own compiler identity and can reuse them on subsequent visits. The Unity player still uses `53e540a1` for native calls. The staged Unity loader accepts the reviewed offline v11 profiles, including both `ed069a3e` and `d88a7120` paired with `53e540a1`, for forward migration to this exact pair on a private copy. It leaves the original file intact. Do not use the setup host identity for a player migration. Run `python3 -B scripts/test_unity_state_compat.py` when the compiler inputs change. It recalculates the CMake hash and exercises both ABI flavors. Review the execution contract and test copied slots and cards before adding any new mapping.
+The mapped compiler uses CMake source identity `b6d419d7`. Keep existing `6fd56f02` and earlier caches separate. Verified Windows x64 builds split independent Clang units and publish a module only after linking its exports. A single-unit build remains available if splitting fails. Run `python3 -B scripts/test_unity_state_compat.py` when the compiler inputs change. Review both ABI flavors, check the execution contract and test copied slots and cards before adding any mapping.
 
 For a save compatibility check, run `python3 -B unity/test_slot_peers.py` from the candidate source tree alongside the existing state tests. Use disposable copies of both cards and the oldest working original slot. Also make a fresh offline state in the original AC1Recomp build. Verify its resume point on each package, move in combat, write a separate quicksave and load it. Compare the imported cards, slot and thumbnail with their original hashes. Verify the game serial and Master disc token independently. Keep private saves out of the build tree used for packaging.
 
-The original-to-preview path is one-way. In the model preview, the post-GTE observer and host GP0 hook change the execution identifiers. The offline v11 reader in `unity/prepare.py` accepts the preceding release and a matching current peer through title-specific pairs. Require OpenBIOS `c4daeb88`, emitter `6fd56f02`, PGXP ABI `20027`, the game entry, implementation and section checks. Keep older compiler migrations separate. Check the generated manifests before updating the table and test restore from copies on each platform. Retain the normal resume, provider and section checks. Raw memory cards and network snapshots do not use these conversions.
+The offline v11 reader in `unity/prepare.py` accepts reviewed original saves and model-enabled peers through title-specific pairs. The updated model players use emitter `b6d419d7`. The reader also recognizes the previous `6fd56f02` model builds, including the original 0.4.2 download. Check OpenBIOS `c4daeb88`, PGXP ABI `20027`, the game entry and the execution ID before converting a copy in memory. Retain the normal resume, provider and section checks. Raw memory cards and network snapshots use their own formats.
 
 | Game | Earlier Linux | Earlier Windows | Model Linux | Model Windows |
 | --- | --- | --- | --- | --- |
@@ -45,7 +45,7 @@ The original-to-preview path is one-way. In the model preview, the post-GTE obse
 | Project Phantasma | `b79a1726` | `53e540a1` | `9e7fbbca` | `b6b393b8` |
 | Master of Arena | `81739d13` | `53e540a1` | `a887647a` | `b6b393b8` |
 
-When a Linux player ID changes, review the complete execution manifest in `pp_compiler.py` or `moa_compiler.py` before allowing the new build to use its combat plan. Keep each ID paired with the SHA-256 of the corresponding canonical JSON. Run `python3 -B scripts/test_pp_compiler.py` and `python3 -B scripts/test_moa_preload.py`. In a fresh **Combat focused** setup, verify the mission schedule, mode and nonempty module pairs for each game, then repeat setup and compare the inventory. Check the first arena load for compilation. A launcher can report ready after falling back to live builds.
+When a Linux or Windows player ID changes, review the complete execution manifest in `pp_compiler.py` or `moa_compiler.py` before allowing the new build to use its combat plan. Keep each ID paired with the SHA-256 of the corresponding canonical JSON. Run `python3 -B scripts/test_pp_compiler.py` and `python3 -B scripts/test_moa_preload.py`. In a fresh **Combat focused** setup, verify the mission schedule, mode and nonempty module pairs for each game, then repeat setup and compare the inventory. Check the first arena load for compilation. A launcher can report ready after falling back to live builds.
 
 Edit the common HD minification shader in `unity/Bridge/world-mip.inc`. Run `python3 unity/shader.py` followed by `python3 unity/index.py` before staging. Compare 4:3 and 16:9 combat on each disc, with Vulkan and OpenGL. Check AP, energy, radar contacts and weapons against the sides, and check moving lock text and compass position separately. Inspect title and menu text before loading a save. Check Project Phantasma’s directional radar glyphs in A.C. Test. A passing boot or an unchanged execution manifest alone cannot verify combat.
 
@@ -83,7 +83,7 @@ cache, namespaced by compiler, architecture, codegen/config hashes and runtime
 flavor. Toggling PGXP in-game does not invalidate it; separate PGXP and non-PGXP
 binaries use their existing `_f2` and `_f0` namespaces.
 
-On Linux, Generate & rebuild and managed setup invoke
+On Linux and Windows x64, Generate & rebuild and managed setup invoke
 `scripts/precompile_cache.py --scope mapped` after linking and staging the
 offline compiler. The original US AC1 v1.0 or v1.1 disc must match the expected size,
 SHA-1 and archive digests. The bundled OpenBIOS and all input regions have
@@ -92,8 +92,7 @@ checksums and numeric identifiers. On US 1.0 an offline Full build checks 183 ar
 inputs and nine first-combat inputs. A donor can supply evidence for a module
 without itself needing an output.
 
-For managed setup, use `--prepare --mission-cache=combat` (the fresh Linux
-default), `--mission-cache=quick`, `--mission-cache=load` or
+For managed setup, use `--prepare --mission-cache=combat` (the default on a fresh installation), `--mission-cache=quick`, `--mission-cache=load` or
 `--mission-cache=full`. The native launchers pass `AC1_MISSION_CACHE`.
 The hub stores Combat focused as 3 and retains Quick 0, Full 1 and Build
 on load 2. Quick and Build on load install the validated schedule without
@@ -118,9 +117,9 @@ and prepatched discs outside this schedule. The same AC1 executable can use
 the US 1.1 pilot plan with live Undub. Confirm the detected serial and
 active layout before comparing warm and cold results.
 
-When only the other revision has a valid schedule, the new Linux player discards that list and waits for ordinary map reads. It holds off live compilation for the same supported period as the matching list. Fast loading still requires a validated matching plan. With no valid schedule or an unsupported layout, keep ordinary discovery.
+When only the other revision has a valid schedule, the player discards that list and waits for ordinary map reads. It holds off live compilation for the same supported period as the matching list. Fast loading still requires a validated matching plan. With no valid schedule or an unsupported layout, keep ordinary discovery.
 
-For AC1, Combat focused verifies the twelve identifiers in `scripts/ac1_combat.txt`. The Linux setup adapter supplies `--setup-dir` and chooses nine primary modules for US 1.0 or four for US 1.1. Both revisions build the same two movie modules separately. Only Full setup writes a Full receipt. Confirmed modules can be reused if setup is interrupted.
+For AC1, Combat focused verifies the twelve identifiers in `scripts/ac1_combat.txt`. The setup adapter supplies `--setup-dir` and chooses nine primary modules for US 1.0 or four for US 1.1. Both revisions build the same two movie modules separately. Only Full setup writes a Full receipt. Confirmed modules can be reused if setup is interrupted.
 
 Project Phantasma and Master of Arena verify their own disc identity and schedule. The two Master discs have equal lengths. Use the directory fingerprint and the actual mounted archive table to identify the layout. Live and prepatched Undub use the translated positions. Unknown layouts fall back to normal reads. Master setup uses the verified first disc for the shared code. Project Phantasma uses the original installed track for live Undub. On its prepatched track, verify the full track and archive, then relocate both combat and opening inputs by FDAT extent. The compiler checks the same module digests after relocation. `scripts/test_moa_preload.py` and `scripts/test_moa_preload.cpp` cover selection and read triggers without disc data.
 
@@ -137,7 +136,7 @@ Missing primary keys fail validation. The offline tool skips interior searches
 only on explicit primary builds with a selection. Older helpers still use the
 general search. Two missing primaries can prepare objects concurrently. The
 foreground build retains the original order and checks the final pairs. Full
-setup, Build on load, live discovery and the generated code identity are unchanged.
+setup and Build on load can reuse the matching output files.
 Existing matching modules remain eligible for preparation under every policy.
 For an empty-cache Quick comparison, use a separate profile with an empty
 mission directory. Changing the policy on a populated profile measures
@@ -145,8 +144,7 @@ reuse. After a successful Combat focused pilot, Quick can open and run
 the same matching native modules, including larger sets left by earlier versions. A zero build count alone says
 nothing about the number of existing modules in use.
 If the priority file is missing or unrecognized at launch, the player keeps
-using existing images and interprets missing code. The full mission plan,
-generated module ABI and code generator identity are unchanged.
+using existing images and interprets missing code. The compiler identity separates the new cache from old output.
 
 The Linux live mission worker can compile later selected primary images in
 separate temporary output folders while the first pass runs. Every worker
@@ -168,7 +166,7 @@ completed modules, captures, cards or states are candidates for trimming.
 Quick, Full and ordinary unplanned builds do not start lookahead workers.
 
 `AC1_FAST_MISSION_LOAD=0` disables the extra acceleration behind the
-Linux custom mission screen without changing the build policy. The fast
+custom mission screen without changing the build policy. The fast
 path requires the mapped original US disc, a testing or launch signal, a
 completed data read, evidence of guest consumption, and Unity showing
 that exact visit. A compiler may continue only for the same pending
@@ -575,6 +573,6 @@ Run `python3 scripts/test_vk_work_buffers.py` with a C compiler and Vulkan heade
 
 See the [setup guide](../docs/setup.md#mission-cache) for the player options. Build the Unity player again after changing the opening UI. Check the packaged player log on a normal boot. A measured opening has one repaint between the start and the first logo or movie. A direct restore skips the opening.
 
-For Master of Arena, Linux setup validates Disc 1 and prepares code shared by both discs. Each mount separately verifies the current disc and selects the matching original or Undub sector plan. The Windows player can preload disc reads and uses its own runtime compiler. Run `python3 -B scripts/test_moa_preload.py` and compile `scripts/test_moa_preload.cpp` with C++17 to check the setup and runtime plans.
+For Master of Arena, setup validates Disc 1 and prepares code shared by both discs. Each mount separately verifies the current disc and selects the matching original or Undub sector plan. On Windows, verify `.dll` and `.ranges` pairs in the `gcc/win-x64` cache. Remove one pair from a disposable test copy and check the loading screen, worker exit and cache rescan before entering combat. Run `python3 -B scripts/test_moa_preload.py` and compile `scripts/test_moa_preload.cpp` with C++17 to check the setup and runtime plans.
 
 For a live check, set `AC1_PRECACHE_STATS=1` and enter a mission or arena through the game menus. Check the mounted serial, layout and request, then compare queued sectors against actual hits and misses. A state restored inside the fight skips the loading transition. Keep that check separate from an ordinary launch.

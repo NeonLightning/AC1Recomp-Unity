@@ -13853,7 +13853,7 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
                          "written next to the game.");
         ImGui::TextColored(col(th.text_muted), "%s", prep_note);
         ImGui::PopTextWrapPos();
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
         const bool pp_cache=m->game_name && !strcmp(m->game_name,"Armored Core: Project Phantasma");
         const bool moa_cache=m->game_name && !strcmp(m->game_name,"Armored Core: Master of Arena");
         if (plat==SETUP_PLAT_PSX && m->game_name && (pp_cache || moa_cache || !strcmp(m->game_name,"AC1"))) {
@@ -13881,8 +13881,14 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
             changed|=choice("Quick setup##ac1_cache",0,false);
             changed|=choice("Build on load##ac1_cache",2,false);
             changed|=choice("Full setup##ac1_cache",1,false);
-            if (changed)
-                setenv("AC1_MISSION_CACHE",mode==3 ? "combat" : mode==2 ? "load" : mode==1 ? "full" : "quick",1);
+            if (changed) {
+                const char* value=mode==3 ? "combat" : mode==2 ? "load" : mode==1 ? "full" : "quick";
+#ifdef _WIN32
+                _putenv_s("AC1_MISSION_CACHE",value);
+#else
+                setenv("AC1_MISSION_CACHE",value,1);
+#endif
+            }
             ImGui::PushTextWrapPos(wrap_x);
             ImGui::TextColored(col(th.text_muted),"%s",mode==3 && moa_cache ?
                 "Prepare shared combat code from Disc 1 for missions and both Arena discs." :

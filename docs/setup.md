@@ -72,18 +72,18 @@ Start in a fresh folder. Copy saved progress and any personal media into their n
 
 ## Mission cache
 
-**Windows 0.4.2** builds the game offline but skips the Linux mission prebuild. It compiles missing overlays during play and reuses matching files between runs. First visits can stutter.
+**Already installed the original 0.4.2 download?** The updated 0.4.2 packages add Windows preloading and use a new compiler cache. [Back up your saves](saves.md), install the updated package and run setup again for each game. Your first setup rebuilds the matching modules. Later runs reuse them.
 
-If your build shows **Mission cache**, choose a mode before **Generate & rebuild**. Available options depend on the build, title and disc. Matching compiled files can be reused across launches.
+In the Windows or Linux launcher, choose **Mission cache** before **Generate & rebuild**. **Combat focused** is the default. The custom loading screen tracks work for the current mission or arena. A first visit can take longer if a module is missing.
 
 | Mode | When it prepares code |
 | --- | --- |
-| Combat focused | Prepares common combat code during setup. |
+| Combat focused | Prepares common combat and opening movie code during setup. Builds missing priority modules when the area loads. |
 | Quick setup | Minimizes initial work and reuses existing code. |
 | Build on load | Builds missing code as you enter a supported area. The first visit can take longer. |
 | Full setup | Prepares the available list for the selected disc during setup. |
 
-On Linux, **Combat focused** prepares these files from a verified US disc. Each module has a matching address range file.
+**Combat focused** prepares the following modules from verified US discs. Each Windows DLL or Linux shared library has a matching address range file. The platforms keep separate caches.
 
 | Game | Shared combat modules | Opening modules |
 | --- | ---: | ---: |
@@ -92,6 +92,6 @@ On Linux, **Combat focused** prepares these files from a verified US disc. Each 
 | Project Phantasma | 7 | 2 |
 | Master of Arena | 8 | 7 |
 
-Master uses Disc 1 to build the common code. Both discs have their own read-ahead lists. **Quick setup** and **Build on load** still recognize the lists. A working cache can report zero new modules on a mission’s first load.
+Armored Core 1.1 has a verified schedule for the qualification test. Later missions use normal discovery. Master uses Disc 1 to build the common code. Both discs have their own read-ahead lists. **Quick setup** and **Build on load** still recognize the lists. A working cache can report zero new modules on a mission’s first load.
 
 Keep the cache when switching modes. Rebuilding code and [moving saves](saves.md) are separate tasks.

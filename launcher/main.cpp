@@ -629,6 +629,13 @@ static void load_hub() {
         if (eq == std::string::npos) continue;
         const std::string k = trim(l.substr(0, eq)), v = trim(l.substr(eq + 1));
         if (k == "lock_30fps" && v != "0" && v != "1") continue;
+#ifdef _WIN32
+        // Never start a full prebuild from a malformed profile value.
+        if (k == "mission_cache") {
+            g_common.mission_cache = v.size()==1 && v[0]>='0' && v[0]<='3' ? v[0]-'0' : 0;
+            continue;
+        }
+#endif
         const int n = std::atoi(v.c_str());
         bool done = false;
         for (auto& fld : g_fields)
@@ -1709,7 +1716,7 @@ static void panel_game(int g) {
         path_row("Disc image", s.edit[0].data(), true, false, "Select a CUE, BIN, raw ISO or CHD");
     }
     ImGui::Spacing();
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
     {
         constexpr auto label = "Mission cache";
         constexpr auto combat = "Combat focused##hub_cache";
@@ -1931,7 +1938,9 @@ static bool launch_game(int g, bool own_launcher) {
     }
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
-    if (_putenv_s("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0") ||
+    if (_putenv_s("AC1_MISSION_CACHE",g_common.mission_cache == 3 ? "combat" :
+                  g_common.mission_cache == 2 ? "load" : g_common.mission_cache == 1 ? "full" : "quick") ||
+        _putenv_s("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0") ||
         _putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
         _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
         _putenv_s("AC1_VIDEO_ROOT", videos.u8string().c_str()) ||

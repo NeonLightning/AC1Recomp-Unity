@@ -12,7 +12,7 @@ AC1Recomp recompiles each game on your computer from your own US PlayStation dis
 
 - **Game → Local Mods** lets you install HUD and model packs. The [optional examples](https://github.com/NeonLightning/AC1Recomp-Unity/releases/download/0.4.2/AC1Recomp-0.4.2-mod-source.zip) include Hangar Clock, ten Solstice packs and an offline model viewer.
 - **Built-in settings** now live in the same tabs in the main launcher and the individual game launchers. Find Undub and 8 MB RAM in **System**, texture packs and movies in **Video**, and Target Assist in **Controls**.
-- **Linux setup** prepares shared combat and movie code for the new game builds. **Windows** compiles missing code during play, so the first visit to a mission or arena can stutter. Windows testing used Wine on Linux.
+- **Mission cache** now works on Windows and Linux. **Combat focused** prepares common combat and opening movie code during setup. The custom loading screen shows any remaining work for a supported mission or arena.
 - **Updating from 0.4.1?** [Back up your saves](docs/saves.md), install in a fresh folder, and run setup once per game. After that, you can change mods without rebuilding.
 
 ## What you can do
@@ -53,7 +53,7 @@ For **Master of Arena**, supply both discs in order during setup. When the game 
 
 New profiles start at 30 FPS. Turn off **Video → Lock to 30 FPS** for 60 FPS. Start with **Vulkan at 4×**. If a busy arena slows down, try **Dynamic resolution** before lowering the output resolution. The [video and audio guide](docs/video.md) explains frame pacing, filtering, bezels and enhanced audio.
 
-The player reuses matching compiled code between runs. On Linux, use **Mission cache** to choose when to build it. **Quick setup** gets you to the game sooner but may leave more work for the first visit. [Compare all four modes](docs/setup.md#mission-cache).
+The player reuses matching compiled code between runs. Use **Mission cache** to choose when to build it. **Quick setup** gets you to the game sooner but may leave more work for the first visit. [Compare all four modes](docs/setup.md#mission-cache).
 
 ### Average performance
 

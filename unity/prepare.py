@@ -478,14 +478,20 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
             ('80011e94', 'b79a1726', '53e540a1', '9e7fbbca', 'b6b393b8'),
             ('80011d84', '81739d13', '53e540a1', 'a887647a', 'b6b393b8'),
         )
-        model_readers, model_imports = [], []
+        # Parallel Windows prebuilds and strict Full setup change the compiler
+        # fingerprint only. Never share DLLs across those compiler namespaces.
+        # A 0.4.2 PGXP slot retains the v11 guest layout on both platforms.
+        old_emitter, preload_emitter = '0x6fd56f02u', '0xb6d419d7u'
+        model_readers, model_imports, preload_imports = [], [], []
         for game, old_linux, old_win, linux_id, win_id in model_profiles:
             dest, peer = (win_id, linux_id) if windows else (linux_id, win_id)
-            reader = (f'(entry == 0x{game}u && codegen == 0x6fd56f02u && '
+            reader = (f'(entry == 0x{game}u && '
+                      f'(codegen == {old_emitter} || codegen == {preload_emitter}) && '
                       f'execution == 0x{dest}u)')
             model_readers.append(reader)
             allowed = ' || '.join(f'h[8] == 0x{p}u' for p in (old_linux, old_win, peer))
             model_imports.append(f'({reader} && ({allowed}))')
+            preload_imports.append(f'({reader} && (h[8] == execution || {allowed}))')
         model_player = '(' + ' || '.join(model_readers) + ')'
         quiet_player='('+' || '.join((quiet_ac1,quiet_pp,film_ac1,film_pp,film_moa))+')'
         destinations+=' && !'+quiet_player+' && !'+model_player
@@ -527,7 +533,7 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
         old_mission=' || '.join('h[4] == '+s for s in mission_ids)
         # Keep the reviewed older compiler/ABI imports. Current-emitter
         # slots for model players must take the strict release path below.
-        legacy_player='('+quiet_player+' || ('+model_player+' && h[4] != codegen))'
+        legacy_player='('+quiet_player+' || ('+model_player+' && h[4] != codegen && h[4] != '+old_emitter+'))'
         upgrade+=(' || ('+legacy_player+' && ((h[4] == 0x7f88aa51u && '
                   '(h[8] == 0x20e1e9b5u || h[8] == 0x53e540a1u)) || '
                   '(('+old_mission+') && h[8] == 0x53e540a1u)))')
@@ -563,6 +569,9 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
 
         upgrade += (' || (h[4] == codegen && h[2] == 0xc4daeb88u && '
                     'h[5] == 0x20027u && (' + ' || '.join(model_imports) + '))')
+        upgrade += (f' || (codegen == {preload_emitter} && h[4] == {old_emitter} && '
+                    'h[2] == 0xc4daeb88u && h[5] == 0x20027u && ('
+                    + ' || '.join(preload_imports) + '))')
         header=header.replace(match,'const int previous = '+receiving+
                               ' ? ((h[4] == 0xb493b3fau && ('+old+')) || '+upgrade+
                               ') : h[4] == codegen && ')
@@ -830,55 +839,64 @@ static int sdl_audio_catchup_sink(int other_sink, bool manual, bool eligible) {
         if not windows:
             change('    overlay_loader_get_load_timing(&overlay_load_us, &overlay_load_max_us,',
                    '    unity_module_timing(&overlay_load_us, &overlay_load_max_us,')
-            change('static AcCheats::Session ac_cheats;', 'static AcCheats::Session ac_cheats;\nextern "C" int ac_pp_mounted_layout(void);\nextern "C" uint32_t memory_get_ram_bytes(void);')
-            # Bind the already verified toolchain and this exact compiler cache.
-            change('if (eff == OVERLAY_BACKEND_GCC && env_ac_cmd.empty() && game_id == "SCUS-94182") {',
-                   'if (eff == OVERLAY_BACKEND_GCC && env_ac_cmd.empty() && (game_id == "SCUS-94182" || game_id == "SLUS-00670" || game_id == "SLUS-01030")) {')
-            bind='                const auto signature = AcPreload::prepared_intro('
-            change(bind,'''                if (tk_present && ac_cmd == &built_gcc_cmd &&
+        change('static AcCheats::Session ac_cheats;', 'static AcCheats::Session ac_cheats;\nextern "C" int ac_pp_mounted_layout(void);\nextern "C" uint32_t memory_get_ram_bytes(void);')
+        # The same validated setup contract is available to either Unity player.
+        change('#if defined(__linux__)\n            if (eff == OVERLAY_BACKEND_GCC',
+               '#if defined(__linux__) || defined(_WIN32)\n            if (eff == OVERLAY_BACKEND_GCC')
+        change('if (eff == OVERLAY_BACKEND_GCC && env_ac_cmd.empty() && game_id == "SCUS-94182") {',
+               'if (eff == OVERLAY_BACKEND_GCC && env_ac_cmd.empty() && (game_id == "SCUS-94182" || game_id == "SLUS-00670" || game_id == "SLUS-01030")) {')
+        bind='                const auto signature = AcPreload::prepared_intro('
+        change(bind,'''                if (tk_present && ac_cmd == &built_gcc_cmd &&
                     !std::getenv("AC1_RUNTIME_SCAN") &&
                     (!std::getenv("AC1_PRECACHE") || std::strcmp(std::getenv("AC1_PRECACHE"),"0")))
                     unity_prepare_missions(deferred_overlay_project_root,tk_dir,tk_py,source_stateio_file_sha256,
                                            game_id=="SLUS-00670" ? AcPreload::Combat::pp :
                                            game_id=="SLUS-01030" ? AcPreload::Combat::moa1 : 10u);
 '''+bind)
-            # Use a mapped request instead of replaying the previous session's
-            # entire capture when the user starts the game.
-            # Both revisions use the AC1 binary and compiler namespace.
-            # Choose the policy only after the reader has verified the disc.
-            change('                ac_preload_revision = revision;\n            }', '''                ac_preload_revision = revision;
+        # Use a mapped request instead of replaying the previous session's
+        # entire capture when the user starts the game.
+        # Both revisions use the AC1 binary and compiler namespace.
+        # Choose the policy only after the reader has verified the disc.
+        change('                ac_preload_revision = revision;\n            }', '''                ac_preload_revision = revision;
             }
             unity_select_missions(ac_preload_revision);
             // The initial directory scan runs before cold memory initialization,
             // which clears the write-watch bitmap. Use the ordinary cache owner
             // to register the validated ranges after a verified combat mount. A
             // staged slot will later invalidate live proofs in its normal path.
+#if defined(_WIN32)
+            const bool acMount=game_id=="SCUS-94182" &&
+                ((ac_preload_revision==10 && ident.detected_serial==game_id) ||
+                 (ac_preload_revision==11 && AcDisc::is_ac1_rerelease(game_id,ident.detected_serial)));
+#else
+            constexpr bool acMount=false;
+#endif
             const bool ppMount=game_id=="SLUS-00670" && ident.detected_serial==game_id &&
                                ac_preload_revision==AcPreload::Combat::pp;
             const bool masterMount=game_id=="SLUS-01030" &&
                 ((ac_preload_revision==AcPreload::Combat::moa1 && ident.detected_serial==game_id) ||
                  (ac_preload_revision==AcPreload::Combat::moa2 && extraArena)) &&
                 ac_preload_revision==AcPreload::mountedRevision();
-            if ((ppMount || masterMount) && !rematch_session &&
+            if ((acMount || ppMount || masterMount) && !rematch_session &&
                 !net_cfg.enabled && !sio1_link_active && !std::getenv("PSX_REPLAY_FILE") &&
                 !std::getenv("PSX_TAS_RESUME_STATE") && !overlay_loader_load_frozen() &&
                 !overlay_loader_session_interpreted_sealed() && memory_get_ram_bytes()==0x200000u &&
                 !unity_missions.table.folder.empty() && unity_missions.table.revision==ac_preload_revision) {
-                const int layout=masterMount ? 1 : ac_pp_mounted_layout();
+                const int layout=ppMount ? ac_pp_mounted_layout() : 1;
                 if (layout==1 || layout==2) {
                     const auto t0=SDL_GetPerformanceCounter();
                     overlay_loader_rescan();
-                    std::fprintf(stderr,"[Loading] verified %s cache index refreshed in %.3f ms\\n",masterMount ? "Master" : "PP",
+                    std::fprintf(stderr,"[Loading] verified %s cache index refreshed in %.3f ms\\n",acMount ? "AC1" : masterMount ? "Master" : "PP",
                         (SDL_GetPerformanceCounter()-t0)*1000.0/SDL_GetPerformanceFrequency());
                 }
             }''')
-            change('if (!prepared && std::filesystem::is_regular_file(captures_path, captures_ec)',
-                   'if (!prepared && !unity_has_schedule() && std::filesystem::is_regular_file(captures_path, captures_ec)')
-            change('        overlay_autocapture_tick();','''        if (unity_missions.policyRevision())
+        change('if (!prepared && std::filesystem::is_regular_file(captures_path, captures_ec)',
+               'if (!prepared && !unity_has_schedule() && std::filesystem::is_regular_file(captures_path, captures_ec)')
+        change('        overlay_autocapture_tick();','''        if (unity_missions.policyRevision())
             overlay_autocapture_set_gameplay(unity_missions.allowLiveCompile());
         overlay_autocapture_tick();''')
-            change('static void ac_preload_step(const CPUState* cpu, uint32_t pc) {',
-                   '''// Called from the same guest thread at a clean interrupt boundary.
+        change('static void ac_preload_step(const CPUState* cpu, uint32_t pc) {',
+               '''// Called from the same guest thread at a clean interrupt boundary.
 // Restrict the two registration waits to the brief period after the pilot
 // dismisses the Raven test and before the first combat update.
 extern "C" int ac1_qualification_poll(void) {
@@ -889,14 +907,15 @@ extern "C" int ac1_qualification_poll(void) {
 
 static void unity_mission_entry();
 static void ac_preload_step(const CPUState* cpu, uint32_t pc) {''')
-            # Keep reverse transitions presentation-only. They never acquire
-            # a reader serial or participate in the mission entry barrier.
-            revision='static unsigned ac_preload_revision = 0;'
-            change(revision,revision+'\n'+(project/'Bridge/return.inc').read_text() + '''
+        # Keep reverse transitions presentation-only. They never acquire
+        # a reader serial or participate in the mission entry barrier.
+        revision='static unsigned ac_preload_revision = 0;'
+        change(revision,revision+'\n'+(project/'Bridge/return.inc').read_text() + '''
 #ifdef AC1_FMV_WINDOW
 static void ac_opening_reset();
 #endif
 ''')
+        if not windows:
             # The optional cap skips one real guest field. Keep the first
             # opening blank equal in duration at both display rates.
             stage='static void depth24_stage_scanout('
@@ -940,45 +959,45 @@ extern "C" unsigned ac_opening_cursor(void);
             change(check, '#ifdef AC1_FMV_WINDOW\n'+(project/'Bridge/boot-clock.inc').read_text()+'''    ac_opening.tick(quiet && !manual_turbo_requested);
 #endif
 '''+check)
-            for routine in ('ac_preload_cancel','ac_preload_disable'):
-                marker='static void '+routine+'() {'
-                change(marker,marker+'\n    unity_menu_return.reset();' + '''
+        for routine in ('ac_preload_cancel','ac_preload_disable'):
+            marker='static void '+routine+'() {'
+            change(marker,marker+'\n    unity_menu_return.reset();' + '''
 #ifdef AC1_FMV_WINDOW
     ac_opening_reset();
 #endif
 ''')
-            guard='if (!ac_preload_signals.awaitingControl()) return;'
-            change(guard,'unity_menu_return.acTick(ra);\n        '+guard+
-                   '\n        if (ra == 0x795c0) unity_mission_entry();')
-            # The menu callback lives outside the preload plan. It affects
-            # only Unity presentation and never starts a new preload.
-            sites='        for (uint32_t pc : AcPreload::sites) include(pc);'
-            change(sites,sites+'\n        include(UnityMenuReturn::incomeDone);')
-            lookup='    if (!AcPreload::candidates.contains(pos)) return;'
-            change(lookup,'''    if (pos==UnityMenuReturn::incomeDone && g_psx_ram && !sio1_link_active)
+        guard='if (!ac_preload_signals.awaitingControl()) return;'
+        change(guard,'unity_menu_return.acTick(ra);\n        '+guard+
+               '\n        if (ra == 0x795c0) unity_mission_entry();')
+        # The menu callback lives outside the preload plan. It affects
+        # only Unity presentation and never starts a new preload.
+        sites='        for (uint32_t pc : AcPreload::sites) include(pc);'
+        change(sites,sites+'\n        include(UnityMenuReturn::incomeDone);')
+        lookup='    if (!AcPreload::candidates.contains(pos)) return;'
+        change(lookup,'''    if (pos==UnityMenuReturn::incomeDone && g_psx_ram && !sio1_link_active)
         unity_menu_return.acResume(cpu->gpr[31]&0x1fffffffu);
 '''+lookup)
-            observed='    const auto e = ac_preload_signals.observe(ac_preload_revision,pos,ra,selected,latched,controlled);'
-            change(observed,observed+'\n    unity_menu_return.acEvent(e,pos,ra,ac_preload_signals.request);')
-            live='        if (!live || !AcPreload::loadingStatus() ||'
-            change(live,'        if (live==&AcHardLock::pp_mission && unity_menu_return.projectInterrupted &&\n'
-                   '            !AcPreload::loadingStatus()) unity_menu_return.projectTick();\n'+live)
-            gate='        AcPreload::dispatch(AcPreload::Event::Control,0);'
-            change(gate,'        unity_menu_return.projectControl(live==&AcHardLock::pp_mission, AcPreload::loadingStatus());\n'
-                   '        unity_mission_entry();\n'+gate)
-            change('static void runtime_perf_diag_tick() {',
-                   (project/'Bridge/loading.inc').read_text()+'\nstatic void runtime_perf_diag_tick() {')
-            change('    runtime_perf_diag_tick();', '    const auto mission_snapshot = unity_loading_sample(unity_menu_return.hint());\n    runtime_perf_diag_tick();')
-            # Keep the save-screen cadence, the fast-forward control and
-            # the disc clock intact. Accelerate only a visible mission load.
-            change('    bool save_loading = false;', '    bool save_loading = false, mission_loading = false;')
-            change('''    save_loading = g_turbo_wait_sites && !psx_netplay_active() &&
+        observed='    const auto e = ac_preload_signals.observe(ac_preload_revision,pos,ra,selected,latched,controlled);'
+        change(observed,observed+'\n    unity_menu_return.acEvent(e,pos,ra,ac_preload_signals.request);')
+        live='        if (!live || !AcPreload::loadingStatus() ||'
+        change(live,'        if (live==&AcHardLock::pp_mission && unity_menu_return.projectInterrupted &&\n'
+               '            !AcPreload::loadingStatus()) unity_menu_return.projectTick();\n'+live)
+        gate='        AcPreload::dispatch(AcPreload::Event::Control,0);'
+        change(gate,'        unity_menu_return.projectControl(live==&AcHardLock::pp_mission, AcPreload::loadingStatus());\n'
+               '        unity_mission_entry();\n'+gate)
+        change('static void runtime_perf_diag_tick() {',
+               (project/'Bridge/loading.inc').read_text()+'\nstatic void runtime_perf_diag_tick() {')
+        change('    runtime_perf_diag_tick();', '    const auto mission_snapshot = unity_loading_sample(unity_menu_return.hint());\n    runtime_perf_diag_tick();')
+        # Keep the save-screen cadence, the fast-forward control and
+        # the disc clock intact. Accelerate only a visible mission load.
+        change('    bool save_loading = false;', '    bool save_loading = false, mission_loading = false;')
+        change('''    save_loading = g_turbo_wait_sites && !psx_netplay_active() &&
         !psx_selfcheck_resim_active() && fntrace_is_game_started() &&
         !gpu_display_is_depth24() && psx_title_loading();
     if (save_loading) turbo_loads_active = 1;
 #endif
     probe_turbo = turbo_loads_active;''',
-                   '''    const bool can_accelerate = (g_turbo_wait_sites || AcPreload::Combat::mapped(ac_preload_revision)) &&
+               '''    const bool can_accelerate = (g_turbo_wait_sites || AcPreload::Combat::mapped(ac_preload_revision)) &&
         !psx_netplay_active() &&
         !psx_selfcheck_resim_active() && fntrace_is_game_started() && !gpu_display_is_depth24();
     save_loading = can_accelerate && psx_title_loading();
@@ -987,16 +1006,12 @@ extern "C" unsigned ac_opening_cursor(void);
 #endif
     unity_mission_tick(mission_snapshot,mission_loading);
     probe_turbo = turbo_loads_active;''')
-            change('(turbo_loads_active && (save_loading || g_turbo_audio_sink_enabled))',
-                   '(turbo_loads_active && (save_loading || mission_loading || g_turbo_audio_sink_enabled))')
+        change('(turbo_loads_active && (save_loading || g_turbo_audio_sink_enabled))',
+               '(turbo_loads_active && (save_loading || mission_loading || g_turbo_audio_sink_enabled))')
         change('static void runtime_perf_diag_tick() {',
                (project/'Bridge/performance.inc').read_text()+'\nstatic void runtime_perf_diag_tick() {')
         change('    runtime_perf_diag_tick();', '''    runtime_perf_diag_tick();
-#ifdef __linux__
     unity_cache_status_sample(unity_missions.running!=UnityMissions::idle);
-#else
-    unity_cache_status_sample();
-#endif
     if (g_runtime_perf.enabled && fps_telemetry_enabled())
         unity_perf_sample();''')
         change('                char osd[96];','                char osd[384];')

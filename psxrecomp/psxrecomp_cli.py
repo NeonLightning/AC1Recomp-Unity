@@ -2530,7 +2530,7 @@ def prewarm_mapped_overlays(project_root: Path, runtime_dir: Path, built_dir: Pa
     catalogs = {"SCUS-94182": ("armored-core", "ac1_overlay_plan.json"),
                 "SLUS-00670": ("project-phantasma", "pp_overlay_plan.json"),
                 "SLUS-01030": ("master-of-arena", "moa_overlay_plan.json")}
-    if not sys.platform.startswith("linux") or serial not in catalogs:
+    if serial not in catalogs or not (sys.platform.startswith("linux") or sys.platform == "win32"):
         return False
     title, name = catalogs[serial]
     helper = project_root / "scripts/precompile_cache.py"
@@ -2545,7 +2545,7 @@ def prewarm_mapped_overlays(project_root: Path, runtime_dir: Path, built_dir: Pa
     if not helper.is_file() or not plan.is_file() or not python.is_file():
         progress.log("WARNING: incomplete disc overlay SDK. Runtime fallback is available.")
         return False
-    cmd = [str(python), "-I", "-B", "-u", str(helper),
+    cmd = [str(python), "-I", "-B", "-u", "-X", "utf8", str(helper),
            "--project-root", str(project_root), "--runtime-dir", str(runtime_dir),
            "--game", title, "--setup-dir", str(built_dir), "--scope", "mapped"]
     complete = False

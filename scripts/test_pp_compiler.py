@@ -15,6 +15,7 @@ pp = cache.pp_planner()
 
 
 class CombatPlayerIdentities(unittest.TestCase):
+    @patch.object(cache.sys, "platform", "linux")
     def test_model_players_require_their_own_reviewed_manifest_and_compiler(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -41,6 +42,78 @@ class CombatPlayerIdentities(unittest.TestCase):
                                 planner.verify_player(path, target, flavor, cps)
                         path.write_text(json.dumps(dict(sample, implementations=[])))
                         with self.assertRaises(ValueError):
+                            planner.verify_player(path, folder, 2, True)
+
+    @patch.object(cache.sys, "platform", "win32")
+    def test_windows_combat_requires_reviewed_native_player_and_cache(self):
+        def digest(data):
+            raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
+            return sha256(raw).hexdigest()
+
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            build = root / "build"
+            build.mkdir()
+            for title in ("project-phantasma", "master-of-arena"):
+                game, serial = cache.TITLES[title]
+                planner = cache.compiler_planner(serial)
+                with self.subTest(title=title):
+                    self.assertTrue(planner.WINDOWS_EXECUTION.startswith("b6b393b8"))
+                    self.assertTrue(planner.WINDOWS_MANIFEST.startswith("b0bd5508"))
+                    folder = root / serial / "gcc/win-x64" / planner.CACHE_TAG
+                    linux = root / serial / "gcc/linux-x64" / planner.CACHE_TAG
+                    path = build / (game + ".execution.json")
+                    sample = dict(schema=1, profile="ENHANCED", identity=planner.WINDOWS_EXECUTION,
+                                  shared_contract_sha256="1" * 64,
+                                  implementations=[dict(name="fixture", contract="v1", source_sha256="2" * 64)])
+                    path.write_text(json.dumps(sample, indent=2))
+                    # Even a correct execution identity needs the exact reviewed contents.
+                    with self.assertRaises(ValueError):
+                        planner.verify_player(path, folder, 2, True)
+                    with patch.object(planner, "WINDOWS_MANIFEST", digest(sample)):
+                        planner.verify_player(path, folder, 2, True)
+                        with patch.object(cache, "installed", return_value=(root, root, 2, True)), \
+                                patch.object(cache, "mission_folder", return_value=folder), \
+                                patch.object(cache, "build_mapped") as mapped:
+                            cache.build(root, root, title, "mapped", setup_dir=build, mode="combat")
+                            mapped.assert_called_once()
+                            self.assertEqual(mapped.call_args.args[5], serial)
+                            self.assertIs(mapped.call_args.kwargs["setup_combat"], True)
+                            mapped.reset_mock()
+                            for mode in ("quick", "load", "full"):
+                                with self.subTest(mode=mode):
+                                    cache.build(root, root, title, "mapped", setup_dir=build, mode=mode)
+                                    self.assertFalse(mapped.call_args.kwargs["setup_combat"])
+                            for mode in ("combat", "load"):
+                                cache.build(root, build, title, "mapped", mode=mode, request=0)
+                                self.assertFalse(mapped.call_args.kwargs["setup_combat"])
+                            mapped.reset_mock()
+                            with patch.dict(os.environ, PSX_OVERLAY_ARCH_ABI="linux-x64"), self.assertRaises(ValueError):
+                                cache.build(root, root, title, "mapped", setup_dir=build, mode="combat")
+                            with patch.object(planner, "WINDOWS_MANIFEST", "0" * 64), self.assertRaises(ValueError):
+                                cache.build(root, root, title, "mapped", setup_dir=build, mode="combat")
+                            mapped.assert_not_called()
+                        other = cache.MOA_SERIAL if serial == cache.PP_SERIAL else cache.PP_SERIAL
+                        for target, flavor, cps in ((folder, 0, True), (folder, 2, False), (linux, 2, True),
+                                                    (folder.with_name("unknown"), 2, True),
+                                                    (root / other / "gcc/win-x64" / planner.CACHE_TAG, 2, True),
+                                                    (root / serial / "gcc/win-arm64" / planner.CACHE_TAG, 2, True)):
+                            with self.subTest(target=target, flavor=flavor, cps=cps), self.assertRaises(ValueError):
+                                planner.verify_player(path, target, flavor, cps)
+                        with patch.object(cache.sys, "platform", "linux"):
+                            for target in (folder, linux):
+                                with self.assertRaises(ValueError):
+                                    planner.verify_player(path, target, 2, True)
+                        path.write_text(json.dumps(dict(sample, implementations=[])))
+                        with self.assertRaises(ValueError):
+                            planner.verify_player(path, folder, 2, True)
+                    # A matching digest cannot by itself authorize other profiles or Linux players.
+                    for change in (dict(schema=2), dict(profile="STRICT"), dict(identity=planner.EXECUTION),
+                                   dict(identity=planner.MODEL_EXECUTION)):
+                        bad = dict(sample, **change)
+                        path.write_text(json.dumps(bad))
+                        with self.subTest(change=change), patch.object(planner, "WINDOWS_MANIFEST", digest(bad)), \
+                                self.assertRaises(ValueError):
                             planner.verify_player(path, folder, 2, True)
 
 
@@ -230,6 +303,7 @@ class PPBuild(unittest.TestCase):
         self.enterContext(patch.object(cache, "mission_folder", return_value=self.folder))
         self.enterContext(patch.object(cache.subprocess, "Popen", side_effect=AssertionError("unexpected compiler")))
 
+    @patch.object(cache.sys, "platform", "linux")
     def test_generated_player_guard(self):
         pp.verify_player(self.manifest, self.folder, 2, True)
         for folder, flavor, cps in ((self.folder, 2, False), (self.folder, 0, True),
@@ -241,6 +315,7 @@ class PPBuild(unittest.TestCase):
         with self.assertRaises(ValueError):
             pp.verify_player(self.manifest, self.folder, 2, True)
 
+    @patch.object(cache.sys, "platform", "linux")
     def test_opening_identity_requires_reviewed_implementation_manifest(self):
         sample = dict(schema=1, profile="ENHANCED", identity=pp.OPENING_EXECUTION)
         self.manifest.write_text(json.dumps(sample))
@@ -251,14 +326,14 @@ class PPBuild(unittest.TestCase):
         with self.assertRaises(ValueError):
             pp.verify_player(self.manifest, self.folder, 2, True)
 
+    @patch.object(cache.sys, "platform", "linux")
     def test_only_explicit_linux_generate_prepares_combat(self):
         with patch.object(cache, "installed", return_value=(self.root, self.root, 2, True)), \
                 patch.object(cache, "build_mapped") as mapped:
             for setup in (None, self.root):
                 for mode in cache.MODES:
-                    with patch.object(cache.sys, "platform", "linux"):
-                        cache.build(self.root, self.root, "project-phantasma", "mapped",
-                                    setup_dir=setup, mode=mode)
+                    cache.build(self.root, self.root, "project-phantasma", "mapped",
+                                setup_dir=setup, mode=mode)
                     self.assertEqual(mapped.call_args.args[5], pp.SERIAL)
                     self.assertEqual(mapped.call_args.kwargs["setup_combat"],
                                      bool(setup) and mode == "combat")

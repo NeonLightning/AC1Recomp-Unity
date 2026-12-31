@@ -229,7 +229,7 @@ def combat_for_setup(*, reprint):
     # Keep the reprint on the smaller set until its campaign is mapped.
     priority=sorted(combat_keys())
     indices=(0,1,3,8)
-    if not reprint and sys.platform.startswith("linux"):
+    if not reprint and (sys.platform.startswith("linux") or sys.platform=="win32"):
         indices=(0,1,3,5,6,8,9,10,11)
     return [priority[i] for i in indices]
 
@@ -454,7 +454,7 @@ def mapped_inputs(image,project,plan=MAPPED_PLAN,*,mode="full",request=None,setu
     def rows_for(name):
         return [from_region(archive["regions"][i],data) for i in meta["sources"][name]]
     def completed(groups):
-        if request is None and (setup_combat or mode=="full") and sys.platform.startswith("linux"):
+        if request is None and (setup_combat or mode=="full") and (sys.platform.startswith("linux") or sys.platform=="win32"):
             require(not set(targets).intersection(AC1_OPENING),"Duplicate AC1 opening tag")
             return groups+[ac1_opening_rows(meta,archive,data)], targets+list(AC1_OPENING), missions
         return groups,targets,missions
@@ -606,6 +606,10 @@ def mission_folder(tool,cfg,cache,serial,flavor):
     emitter=str(tool/("psxrecomp-game"+SUFFIX))
     tag=names["cache_tag"](str(tool/"include"),emitter,str(cfg),flavor)
     arch=names["cache_arch_abi"]()
+    if sys.platform=="win32":
+        # A mismatched runtime override must not publish a plan or a single pair.
+        require(arch=="win-x64" and os.environ.get("PSX_OVERLAY_ARCH_ABI") in (None,"",arch),
+                "No mapped cache for this Windows compiler architecture")
     require(re.fullmatch(r"cg[0-9]+_[0-9a-f]{8}_gc[0-9a-f]{8}_f[0-9]+",tag)
             and re.fullmatch(r"[a-z0-9_-]+",arch),"Bad compiler namespace")
     return cache/serial/"gcc"/arch/tag
@@ -1096,13 +1100,13 @@ def run_compiler(tool,config,cache,inputs,project,flavor,cps,total,controlled=Fa
     # compiler's Linux split path. Keep ordinary live fallback at its
     # existing priority and leave capacity for input and presentation.
     jobs=2
-    if selection is not None and sys.platform.startswith("linux"):
+    if selection is not None and (sys.platform.startswith("linux") or sys.platform=="win32"):
         try:
             available=len(os.sched_getaffinity(0))
         except (AttributeError,OSError):
             available=os.cpu_count() or 2
         jobs=max(1,min(6,available-1))
-    cmd=[str(python),"-E","-s","-B","-u",str(script),
+    cmd=[str(python),"-E","-s","-B","-u","-X","utf8",str(script),
          "--captures",str(inputs),"--game-toml",str(config),
          "--recompiler",str(recompiler),"--runtime-include",str(include),
          "--project-root",str(tool),"--out-dir",str(cache),
@@ -1117,7 +1121,7 @@ def run_compiler(tool,config,cache,inputs,project,flavor,cps,total,controlled=Fa
         if primary_only:
             if b"--prewarm-primaries" in script.read_bytes():
                 cmd.append("--prewarm-primaries")
-        elif stage is not None and not live and sys.platform.startswith("linux"):
+        elif stage is not None and not live and (sys.platform.startswith("linux") or sys.platform=="win32"):
             cmd.append("--prewarm-extend")
     env=os.environ.copy()
     env.update(PSX_OVERLAY_CACHE_DIR=str(cache),PSX_OVERLAY_CAPTURES=str(inputs),
@@ -1193,15 +1197,23 @@ def build(project,runtime,title,scope,check=False,controlled=False,setup_dir=Non
     cache=configured("PSX_OVERLAY_CACHE_DIR",project,runtime/"cache")
     if scope=="mapped":
         require(title in ("armored-core","project-phantasma","master-of-arena"),"No mapped overlays for this title")
+        if sys.platform=="win32":
+            require(os.environ.get("PSX_OVERLAY_ARCH_ABI") in (None,"","win-x64"),
+                    "Unsupported Windows overlay architecture")
+            require(mode in MODES and (request is None or
+                    (setup_dir is None and not controlled and mode in ("load","combat"))),
+                    "Invalid mapped cache request")
+            if serial==TITLES["armored-core"][1]:
+                require(cps and flavor==2, "Unsupported Windows AC1 compiler profile")
         if serial in (PP_SERIAL,MOA_SERIAL):
-            require(sys.platform.startswith("linux"),"No verified combat plan on this platform")
+            require(sys.platform.startswith("linux") or sys.platform=="win32","No verified combat plan on this platform")
             manifest=(setup_dir or runtime)/(game+".execution.json")
             require(manifest.is_file(),"Missing execution manifest")
             compiler_planner(serial).verify_player(manifest,mission_folder(tool,cfg,cache,serial,flavor),flavor,cps)
         progress(0,0,"Checking the installed disc for mapped overlays")
-        # Only the Linux Generate adapter sends --setup-dir. Selecting a
-        # policy on an existing installation must never start this build.
-        prepare=(setup_dir is not None and sys.platform.startswith("linux")
+        # Only Generate and an explicit setup prebuild supply --setup-dir.
+        # Registering a policy or entering a mission must not run the setup batch.
+        prepare=(setup_dir is not None and (sys.platform.startswith("linux") or sys.platform=="win32")
                  and mode=="combat" and request is None)
         return build_mapped(project,tool,cfg,image,cache,serial,flavor,cps,check,controlled,
                             mode,request,setup_combat=prepare)
@@ -1240,7 +1252,7 @@ def main():
     p.add_argument("--controlled",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--setup-dir",type=Path,help=argparse.SUPPRESS)
     p.add_argument("--mode",choices=MODES,default=os.getenv("AC1_MISSION_CACHE","combat"),
-                   help="Prepare shared combat code at Linux setup (default), preload data only, build missing mission code on load or prebuild everything at setup.")
+                   help="Prepare shared combat code at setup (default), preload data only, build missing mission code on load or prebuild everything at setup.")
     p.add_argument("--mission",type=int,help=argparse.SUPPRESS)
     args=p.parse_args()
     if args.mission is not None and (args.scope!="mapped" or args.setup_dir or args.controlled):
@@ -1260,4 +1272,7 @@ def main():
 
 if __name__=="__main__":
     if os.name!="nt":os.umask(0o077)
+    else:
+        for stream in (sys.stdout,sys.stderr):
+            if stream is not None:stream.reconfigure(encoding="utf-8",errors="replace")
     raise SystemExit(main())

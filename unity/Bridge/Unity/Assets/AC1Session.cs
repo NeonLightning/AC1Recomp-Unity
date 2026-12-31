@@ -39,8 +39,13 @@ public sealed class AC1Session : IDisposable
         MovieFilter=Math.Max(0,Math.Min(3,Marshal.ReadInt32(header,4)));
     }
 
-    // Appended only by matching Linux hosts. Older players and fallback
-    // transports must never read or acknowledge the extended layout.
+    // Older hosts and fallback transports must not access the loading slots.
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+    bool windowsLoading;
+    bool LoadingMapped => windowsLoading && shared!=IntPtr.Zero && Transport=="Windows shared memory";
+#else
+    bool LoadingMapped => shared!=IntPtr.Zero && Transport=="shared memory";
+#endif
     readonly bool loadingChannel=Environment.GetEnvironmentVariable("AC1_LOADING_CHANNEL")=="1";
     const int LoadingOffset=CombatOffset+4;
     readonly bool returnChannel=Environment.GetEnvironmentVariable("AC1_LOADING_RETURN")=="1";
@@ -48,7 +53,7 @@ public sealed class AC1Session : IDisposable
         returnId=0;
         if (!loadingChannel) return 0;
         lock (gate) {
-            if (shared==IntPtr.Zero || Transport!="shared memory") return 0;
+            if (!LoadingMapped) return 0;
             ulong word=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset));
             if (word!=0 || !moduleChannel || !returnChannel) return word;
             // Native visits always have a nonzero high word. A reverse
@@ -70,7 +75,7 @@ public sealed class AC1Session : IDisposable
     public uint LoadingModules(uint visit) {
         if (!loadingChannel || !moduleChannel || visit==0) return 0;
         lock (gate) {
-            if (shared==IntPtr.Zero || Transport!="shared memory") return 0;
+            if (!LoadingMapped) return 0;
             ulong value=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16));
             return (uint)(value>>32)==visit ? (uint)value : 0;
         }
@@ -79,7 +84,7 @@ public sealed class AC1Session : IDisposable
     public void PresentedLoading(uint visit) {
         if (!loadingChannel) return;
         lock (gate) {
-            if (shared!=IntPtr.Zero && Transport=="shared memory")
+            if (LoadingMapped)
                 Marshal.WriteInt32(shared,LoadingOffset+12,unchecked((int)visit));
         }
     }
@@ -87,7 +92,7 @@ public sealed class AC1Session : IDisposable
     public bool ShowLoading(uint visit) {
         if (!loadingChannel) return false;
         lock (gate) {
-            if (shared==IntPtr.Zero || Transport!="shared memory") return false;
+            if (!LoadingMapped) return false;
             if (visit!=0) Marshal.WriteInt32(shared,LoadingOffset+12,0);
             Marshal.WriteInt32(shared,LoadingOffset+8,unchecked((int)visit));
             if (visit==0) return true;
@@ -294,14 +299,25 @@ public sealed class AC1Session : IDisposable
     [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
     static extern IntPtr ac_channel();
     [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
+    static extern int ac_loading_channel(IntPtr view, int offset, int bytes);
+    [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
     static extern int ac_exchange(byte[] input, int bank, int mesh);
 
     void PumpWindows()
     {
         try {
-            shared = ac_channel();
-            if (shared == IntPtr.Zero) throw new IOException("Windows frame mapping unavailable");
-            Transport = "Windows shared memory";
+            var mapping = ac_channel();
+            if (mapping == IntPtr.Zero) throw new IOException("Windows frame mapping unavailable");
+            bool matched = false;
+            if (loadingChannel && IntPtr.Size==8) {
+                try { matched = ac_loading_channel(mapping,LoadingOffset,LoadingOffset+24)==1; }
+                catch (EntryPointNotFoundException) { /* Legacy Windows host. */ }
+            }
+            lock (gate) {
+                shared = mapping;
+                windowsLoading = matched;
+                Transport = "Windows shared memory";
+            }
             var packet = new byte[14];
             int next = 0;
             while (!closing) {
@@ -316,6 +332,15 @@ public sealed class AC1Session : IDisposable
                 lock (gate) PublishBank(true,ref next);
             }
         } catch (Exception ex) { Error = ex.Message; }
+        finally {
+            lock (gate) {
+                if (LoadingMapped) {
+                    Marshal.WriteInt32(shared,LoadingOffset+8,0);
+                    Marshal.WriteInt32(shared,LoadingOffset+12,0);
+                    windowsLoading = false;
+                }
+            }
+        }
     }
 #endif
     public AC1Session(string root)

@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 SERIAL = "SLUS-00670"
 STEM = "pp-missions-v1"
@@ -35,7 +36,11 @@ OPENING_MANIFEST = "f29cb1730a09f75c7802737864a90cc9f6e675e21e72dbb609cf905006d5
 # execution identity with its own full manifest, even with the same compiler.
 MODEL_EXECUTION = "9e7fbbcaaceb3a0b21ef40a261b05ce4ced81efd9e68814ac5138c02885087e6"
 MODEL_MANIFEST = "302133c24b1ce9a0f561b6bba22d10546dc8f5b800dcb1cfdcda5267470fb2c8"
-CACHE_TAG = "cg18_6fd56f02_gcc15c8ed0_f2"
+# Windows uses its own execution contract. Verify both the identity and
+# the full canonical manifest before a setup or live job can use this plan.
+WINDOWS_EXECUTION = "b6b393b82e4a6a170cde752983c97a863cb15038cabce51f9f59e123b06aaa9f"
+WINDOWS_MANIFEST = "b0bd55080aa9530a41a6f737bd7784dc47df3f0344e2d25d0ab1b06cf05bee31"
+CACHE_TAG = "cg18_b6d419d7_gcc15c8ed0_f2"
 MAPS = (52, 55, 56, 57, 60, 61, 62, 64, 65, 66, 67, 68, 71)
 # Zero is A.C. Test. Story IDs are one-based. Arena IDs follow map order.
 REQUESTS = frozenset(range(18)) | frozenset(range(21, 21 + len(MAPS)))
@@ -82,16 +87,19 @@ def require(condition, detail):
 def verify_player(manifest, folder, flavor, cps):
     require(manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= 65536,
             "Missing Project Phantasma execution manifest")
+    require(sys.platform.startswith("linux") or sys.platform == "win32", "Unsupported player platform")
+    arch = "win-x64" if sys.platform == "win32" else "linux-x64"
     data = json.loads(manifest.read_bytes())
     identity = data.get("identity") if isinstance(data, dict) else None
-    if identity != EXECUTION:
+    if sys.platform == "win32" or identity != EXECUTION:
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
-        reviewed = ((OPENING_EXECUTION, OPENING_MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST))
+        reviewed = (((WINDOWS_EXECUTION, WINDOWS_MANIFEST),) if sys.platform == "win32" else
+                    ((OPENING_EXECUTION, OPENING_MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST)))
         require((identity, hashlib.sha256(canonical).hexdigest()) in reviewed,
                 "Unverified Project Phantasma player manifest")
     require(isinstance(data, dict) and data.get("schema") == 1 and data.get("profile") == "ENHANCED"
             and flavor == 2 and cps
-            and folder.parts[-4:] == (SERIAL, "gcc", "linux-x64", CACHE_TAG),
+            and folder.parts[-4:] == (SERIAL, "gcc", arch, CACHE_TAG),
             "No verified Project Phantasma plan for this player and compiler")
 
 

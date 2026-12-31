@@ -18,7 +18,7 @@ class AC1CombatSetup(unittest.TestCase):
         for platform, reprint, expected in (
             ("linux", False, common | extra),
             ("linux", True, common),
-            ("win32", False, common),
+            ("win32", False, common | extra),
             ("win32", True, common),
         ):
             with self.subTest(platform=platform, reprint=reprint), \
@@ -45,7 +45,7 @@ class AC1CombatSetup(unittest.TestCase):
             self.assertEqual(cache.partition(self.plan, mode, None), [])
         self.assertEqual(cache.partition(self.plan, "full", None), self.plan["full"])
 
-    def test_prepare_only_during_explicit_linux_combat_setup(self):
+    def test_prepare_only_during_explicit_combat_setup(self):
         root = Path(__file__).resolve().parents[1]
         with patch.object(cache, "installed", return_value=(root, root, 2, True)), \
                 patch.object(cache, "configured", return_value=root), \
@@ -57,12 +57,19 @@ class AC1CombatSetup(unittest.TestCase):
                             with self.subTest(platform=platform, setup=setup, mode=mode, request=request), \
                                     patch.object(cache.sys, "platform", platform):
                                 mapped.reset_mock()
+                                if platform == "win32" and request is not None and (
+                                        setup is not None or mode not in ("load", "combat")):
+                                    with self.assertRaises(ValueError):
+                                        cache.build(root, root, "armored-core", "mapped", mode=mode,
+                                                    setup_dir=setup, request=request)
+                                    mapped.assert_not_called()
+                                    continue
                                 cache.build(root, root, "armored-core", "mapped",
                                             mode=mode, setup_dir=setup, request=request)
                                 mapped.assert_called_once()
                                 self.assertEqual(mapped.call_args.args[5], "SCUS-94182")
                                 self.assertEqual(mapped.call_args.kwargs["setup_combat"],
-                                                 platform == "linux" and setup is not None
+                                                 setup is not None
                                                  and mode == "combat" and request is None)
 
 

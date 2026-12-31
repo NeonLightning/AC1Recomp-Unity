@@ -13,6 +13,14 @@ static HANDLE game;
 
 extern "C" __declspec(dllexport) AC1Channel *ac_channel() { return channel; }
 
+// The managed player must never read beyond an older host's mapping.
+static_assert(sizeof(AC1Channel)==offsetof(AC1Channel,loading)+24,
+              "Windows channel must end with the loading module count");
+extern "C" __declspec(dllexport) int ac_loading_channel(const AC1Channel* view,int offset,int bytes) {
+    return channel && view==channel && offset==int(offsetof(AC1Channel,loading)) &&
+           bytes==int(sizeof(AC1Channel));
+}
+
 // The managed worker holds a bank until Texture2D has consumed its contents.
 // Polling has a deadline so input still reaches a paused game.
 extern "C" __declspec(dllexport) int ac_exchange(const unsigned char *packet,int bank,int mesh) {
@@ -84,6 +92,9 @@ static int run() {
     auto mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(AC1Channel),nullptr);
     channel=(AC1Channel*)MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(AC1Channel));
     if (!channel) return 2;
+    if (!SetEnvironmentVariableW(L"AC1_LOADING_CHANNEL",L"1") ||
+        !SetEnvironmentVariableW(L"AC1_LOADING_MODULES",L"1") ||
+        !SetEnvironmentVariableW(L"AC1_LOADING_RETURN",L"1")) return 2;
     auto job=CreateJobObjectW(nullptr,nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -122,6 +133,10 @@ static int run() {
     WaitForSingleObject(game,3000);
     CloseHandle(game);
     UnmapViewOfFile(channel);
+    channel=nullptr;
+    SetEnvironmentVariableW(L"AC1_LOADING_CHANNEL",nullptr);
+    SetEnvironmentVariableW(L"AC1_LOADING_MODULES",nullptr);
+    SetEnvironmentVariableW(L"AC1_LOADING_RETURN",nullptr);
     bool back=fs::exists(ui/L"return");
     fs::remove_all(ui);
     if (back && !GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA",nullptr,0)) {
